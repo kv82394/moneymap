@@ -1,5 +1,5 @@
 // Bump VERSION whenever you deploy changes so phones pick up the new files.
-const VERSION = 'moneymap-v3';
+const VERSION = 'moneymap-v4';
 const FILES = [
   './', './index.html', './styles.css', './js/store.js', './js/calc.js', './js/app.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',

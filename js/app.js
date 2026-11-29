@@ -350,30 +350,22 @@ function heroCard(m) {
   </div>`;
 }
 
-function alerts(m) {
+// Date-based reminders (bills, EMIs, maturities, friends) shown under the bell icon.
+// Always relative to today, whatever month is being viewed.
+function reminders() {
   const s = S(), out = [];
-  for (const b of Calc.budgetStatus(s, ui.month)) {
-    if (b.pct >= 1) out.push(['bad', '🚨', `<b>${esc(b.cat)}</b> is over budget: ${money(b.used)} of ${money(b.limit)}`]);
-    else if (b.pct >= 0.8) out.push(['warn', '⚠️', `<b>${esc(b.cat)}</b> at ${pct(b.pct)} of budget (${money(b.limit - b.used)} left)`]);
-  }
-  if (m.income > 0 && m.emi / m.income > 0.4) out.push(['warn', '📉', `EMIs take <b>${pct(m.emi / m.income)}</b> of income. Above 40% is considered risky.`]);
-  for (const l of s.loans) {
-    if (Number(l.outstanding) > 0 && !Calc.payoff(l.outstanding, l.rate, l.emi))
-      out.push(['bad', '⛔', `<b>${esc(l.name)}</b>: EMI doesn't cover the monthly interest — this loan will never close.`]);
-  }
-  // Upcoming dues (only meaningful for the current month)
-  if (ui.month === Calc.monthKey()) {
+  {
     const now = new Date(), d = now.getDate();
     const dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const until = day => day >= d ? day - d : dim - d + day;
     const dues = [
-      ...s.expenses.filter(e => e.dueDay).map(e => ({ name: e.name, day: +e.dueDay, amt: e.amount })),
-      ...s.loans.filter(l => l.emiDay && Number(l.outstanding) > 0 && !(l.paidMonths || []).some(p => p.month === ui.month))
-        .map(l => ({ name: l.name + ' EMI', day: +l.emiDay, amt: l.emi }))
+      ...s.expenses.filter(e => e.dueDay).map(e => ({ name: e.name, day: +e.dueDay, amt: e.amount, ic: icon(CATEGORIES, e.category) })),
+      ...s.loans.filter(l => l.emiDay && Number(l.outstanding) > 0 && !(l.paidMonths || []).some(p => p.month === Calc.monthKey()))
+        .map(l => ({ name: l.name + ' EMI', day: +l.emiDay, amt: l.emi, ic: '💳' }))
     ].filter(x => until(x.day) <= 3).sort((a, b) => until(a.day) - until(b.day));
     for (const x of dues) {
       const u = until(x.day);
-      out.push(['info', '🔔', `<b>${esc(x.name)}</b> ${money(x.amt)} due ${u === 0 ? '<b>today</b>' : u === 1 ? 'tomorrow' : 'in ' + u + ' days'} (${ordinal(x.day)})`]);
+      out.push([u === 0 ? 'warn' : 'info', x.ic, `<b>${esc(x.name)}</b> ${money(x.amt)} due ${u === 0 ? '<b>today</b>' : u === 1 ? 'tomorrow' : 'in ' + u + ' days'} (${ordinal(x.day)})`]);
     }
     for (const sv of s.savings) {
       if (!sv.maturity) continue;
@@ -390,6 +382,20 @@ function alerts(m) {
     out.push([days < 0 ? 'warn' : 'info', '🤝', x.direction === 'borrowed'
       ? `Return <b>${money(left)}</b> to <b>${esc(x.person)}</b>: ${when}`
       : `<b>${esc(x.person)}</b> owes you <b>${money(left)}</b>: ${when}`]);
+  }
+  return out;
+}
+
+function alerts(m) {
+  const s = S(), out = [];
+  for (const b of Calc.budgetStatus(s, ui.month)) {
+    if (b.pct >= 1) out.push(['bad', '🚨', `<b>${esc(b.cat)}</b> is over budget: ${money(b.used)} of ${money(b.limit)}`]);
+    else if (b.pct >= 0.8) out.push(['warn', '⚠️', `<b>${esc(b.cat)}</b> at ${pct(b.pct)} of budget (${money(b.limit - b.used)} left)`]);
+  }
+  if (m.income > 0 && m.emi / m.income > 0.4) out.push(['warn', '📉', `EMIs take <b>${pct(m.emi / m.income)}</b> of income. Above 40% is considered risky.`]);
+  for (const l of s.loans) {
+    if (Number(l.outstanding) > 0 && !Calc.payoff(l.outstanding, l.rate, l.emi))
+      out.push(['bad', '⛔', `<b>${esc(l.name)}</b>: EMI doesn't cover the monthly interest — this loan will never close.`]);
   }
   const hasData = s.incomes.length + s.loans.length + s.expenses.length + s.savings.length + s.spends.length + (s.ious || []).length > 0;
   const last = s.settings.lastBackup ? new Date(s.settings.lastBackup) : null;
@@ -741,6 +747,10 @@ function render() {
     strip.innerHTML = `<div><span>Left to spend in ${monthName(ui.month)}</span><b class="${m.left < 0 ? 'bad' : 'good'}">${signed(m.left)}</b></div>`;
   }
   $('#fab').hidden = ui.tab === 'summary';
+  const n = reminders().length, badge = $('#bellCount');
+  badge.hidden = !n;
+  badge.textContent = n > 9 ? '9+' : n;
+  $('#bellBtn').setAttribute('aria-label', n ? `Reminders (${n})` : 'Reminders');
 }
 
 function fabTarget() {
@@ -916,6 +926,21 @@ function openSettings() {
   if (!$('#modal').open) $('#modal').showModal();
 }
 $('#settingsBtn').onclick = openSettings;
+
+function openReminders() {
+  const list = reminders();
+  const form = $('#modalForm');
+  form.innerHTML = `<h2>Reminders <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
+    <p class="small muted mt0">Bills and EMIs due in the next 3 days, FD/RD maturing within 30 days, and money to return or collect within a week.</p>
+    ${list.length ? list.map(([c, e, t]) => `<div class="alert ${c}"><span>${e}</span><span>${t}</span></div>`).join('')
+      : '<div class="empty"><div class="e-ic">🔕</div><p>Nothing due right now.</p></div>'}
+    <button type="button" class="btn block" data-close style="margin-top:8px">Close</button>`;
+  form.oninput = form.onchange = null;
+  form.onsubmit = e => e.preventDefault();
+  form.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $('#modal').close());
+  $('#modal').showModal();
+}
+$('#bellBtn').onclick = openReminders;
 
 /* ================= PIN lock ================= */
 async function hashPin(pin) {
