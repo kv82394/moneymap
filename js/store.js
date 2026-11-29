@@ -28,6 +28,7 @@ function emptyState() {
     loans: [],     // {id, name, type, outstanding, emi, rate, emiDay, paidMonths: []}
     savings: [],   // {id, name, type, invested, value, monthly, rate, maturity}
     assets: [],    // {id, name, type, value, note}
+    ious: [],      // friends & family, no interest: {id, direction: 'borrowed'|'lent', person, amount, repaid, date, dueDate, note}
     budgets: {}    // {category: monthlyLimit}
   };
 }

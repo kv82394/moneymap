@@ -156,6 +156,18 @@ const FORMS = {
       { k: 'note', label: 'Note (optional)', type: 'text', ph: 'Dinner with friends' }
     ]
   },
+  ious: {
+    title: 'Friends & family money',
+    fields: [
+      { k: 'direction', label: 'What happened?', type: 'select', options: [['borrowed', '⬇️  I took money (I have to return it)'], ['lent', '⬆️  I gave money (they have to return it)']], def: 'borrowed' },
+      { k: 'person', label: 'Person', type: 'text', ph: 'Rahul, Mom, Office friend…', req: true },
+      { k: 'amount', label: 'Amount', type: 'money', req: true },
+      { k: 'repaid', label: 'Returned so far (optional)', type: 'money', hint: 'Update this when part of the money comes back. When it equals the amount, the entry is settled.' },
+      { k: 'date', label: 'Date', type: 'date', def: () => todayISO() },
+      { k: 'dueDate', label: 'Promised return date (optional)', type: 'date', hint: 'Shows a reminder on Home a week before.' },
+      { k: 'note', label: 'Note (optional)', type: 'text', ph: 'For bike repair' }
+    ]
+  },
   loans: {
     title: 'Loan',
     fields: [
@@ -246,10 +258,19 @@ function openForm(col, item) {
   form.innerHTML = `<h2>${editing ? 'Edit' : 'Add'} ${esc(def.title.toLowerCase())}
       <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
     ${def.fields.map(f => fieldHTML(f, v)).join('')}
+    ${col === 'ious' && editing && Calc.iouLeft(item) > 0
+      ? `<button type="button" class="btn block" data-settle style="margin-bottom:8px">✓ Mark fully ${item.direction === 'lent' ? 'received back' : 'returned'}</button>` : ''}
     <div class="modal-actions">
       ${editing ? '<button type="button" class="btn danger" data-delete>Delete</button>' : ''}
       <button type="submit" class="btn primary">Save</button>
     </div>`;
+  const settle = form.querySelector('[data-settle]');
+  if (settle) settle.onclick = async () => {
+    await Store.upsert('ious', { ...item, repaid: Number(item.amount), settledOn: todayISO() });
+    $('#modal').close();
+    render();
+    toast('Settled 🎉');
+  };
   applyShow(form, def);
   form.oninput = form.onchange = () => applyShow(form, def);
   form.querySelector('[data-close]').onclick = () => $('#modal').close();
@@ -279,6 +300,11 @@ function openForm(col, item) {
     if (data.dueDay !== undefined && data.dueDay !== '') data.dueDay = Math.min(31, Math.max(1, Math.round(data.dueDay)));
     if (data.emiDay !== undefined && data.emiDay !== '') data.emiDay = Math.min(31, Math.max(1, Math.round(data.emiDay)));
     if (!ok) { toast('Please fill the highlighted fields'); return; }
+    if (col === 'ious' && data.repaid !== '' && data.repaid > data.amount) {
+      form.elements.repaid.classList.add('invalid');
+      toast('Returned amount is more than the total');
+      return;
+    }
 
     if (col === 'budget') {
       if (item && item.category && item.category !== data.category) delete S().budgets[item.category];
@@ -355,7 +381,17 @@ function alerts(m) {
       if (days >= 0 && days <= 30) out.push(['info', '🏦', `<b>${esc(sv.name)}</b> matures ${days === 0 ? 'today' : 'in ' + days + ' days'} (${dateLong(sv.maturity)})`]);
     }
   }
-  const hasData = s.incomes.length + s.loans.length + s.expenses.length + s.savings.length + s.spends.length > 0;
+  for (const x of s.ious || []) {
+    const left = Calc.iouLeft(x);
+    if (!x.dueDate || !left) continue;
+    const days = Math.round((new Date(x.dueDate + 'T00:00:00') - new Date(todayISO() + 'T00:00:00')) / 864e5);
+    if (days > 7) continue;
+    const when = days < 0 ? `was due ${-days} day${days === -1 ? '' : 's'} ago` : days === 0 ? 'is due <b>today</b>' : `is due in ${days} day${days === 1 ? '' : 's'}`;
+    out.push([days < 0 ? 'warn' : 'info', '🤝', x.direction === 'borrowed'
+      ? `Return <b>${money(left)}</b> to <b>${esc(x.person)}</b>: ${when}`
+      : `<b>${esc(x.person)}</b> owes you <b>${money(left)}</b>: ${when}`]);
+  }
+  const hasData = s.incomes.length + s.loans.length + s.expenses.length + s.savings.length + s.spends.length + (s.ious || []).length > 0;
   const last = s.settings.lastBackup ? new Date(s.settings.lastBackup) : null;
   if (hasData && (!last || Date.now() - last > 30 * 864e5))
     out.push(['info', '💾', `Your data lives only on this phone. <a href="#" data-act="backup">Download a backup</a> now and then.`]);
@@ -379,14 +415,49 @@ function viewHome() {
     ${ui.installEvent ? `<div class="card install-card"><span style="font-size:26px">📲</span><div style="flex:1"><b>Install MoneyMap</b><div class="muted small">Add it to your home screen. Works offline.</div></div><button class="btn primary small" data-act="install">Install</button></div>` : ''}
     ${m.income ? `<div class="card"><h3>Where your income goes</h3>${allocBar(parts)}${legend(parts)}</div>` : ''}
     <div class="stats">
-      <div class="stat"><div class="k">Net worth</div><div class="v ${t.netWorth < 0 ? 'bad' : ''}">${signed(t.netWorth)}</div><div class="s">savings + assets − debt</div></div>
+      <div class="stat"><div class="k">Net worth</div><div class="v ${t.netWorth < 0 ? 'bad' : ''}">${signed(t.netWorth)}</div><div class="s">what you own − what you owe</div></div>
       <div class="stat"><div class="k">Total debt</div><div class="v">${money(t.debt)}</div><div class="s">${s.loans.length} loan${s.loans.length === 1 ? '' : 's'}</div></div>
     </div>
+    ${iouSection()}
     <div class="section-title"><h2>Recent spends</h2><span>${money(m.spent)} this month</span></div>
     ${recent.length ? `<div class="list">${recent.map(spendRow).join('')}</div>
       <button class="btn block" data-act="goto" data-tab="expenses" data-sub="spends">See all spends</button>`
       : emptyBox('🧾', 'Log daily spends (food, fuel, shopping) to see what\'s really left.', '+ Add a spend', 'spends')}
     <div class="spacer"></div>`;
+}
+
+function iouRow(x) {
+  const left = Calc.iouLeft(x), borrowed = x.direction === 'borrowed';
+  const bits = [borrowed ? 'You owe' : 'Owes you', dateShort(x.date)];
+  if (left && x.dueDate) bits.push('return by ' + dateShort(x.dueDate));
+  if (x.note) bits.push(x.note);
+  return `<button class="row" data-act="edit" data-col="ious" data-id="${x.id}">
+    <span class="ic">${borrowed ? '⬇️' : '⬆️'}</span>
+    <span class="main"><div class="t">${esc(x.person)}${left ? '' : '<span class="tag brand">settled</span>'}</div><div class="d">${esc(bits.join(' · '))}</div></span>
+    <span class="amt ${left ? (borrowed ? 'bad' : 'good') : 'muted'}">${money(left || x.amount)}${left && x.repaid ? `<small>of ${money(x.amount)}</small>` : ''}</span></button>`;
+}
+
+function iouSection() {
+  const list = S().ious || [];
+  const open = list.filter(x => Calc.iouLeft(x) > 0).sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || b.date.localeCompare(a.date));
+  const settled = list.filter(x => !Calc.iouLeft(x)).sort((a, b) => (b.settledOn || b.date).localeCompare(a.settledOn || a.date));
+  const { owe, owed } = Calc.iouTotals(S());
+  const buttons = `<div class="btn-row" style="margin-top:0">
+      <button class="btn small block" data-act="iou" data-dir="borrowed">⬇️ I took money</button>
+      <button class="btn small block" data-act="iou" data-dir="lent">⬆️ I gave money</button></div>`;
+  if (!list.length) {
+    return `<div class="section-title"><h2>Friends & family</h2><span>no interest</span></div>
+      <div class="card"><p class="muted small mt0">Keep track of money you borrowed from or lent to people you know.</p>${buttons}</div>`;
+  }
+  return `<div class="section-title"><h2>Friends & family</h2><span>no interest</span></div>
+    <div class="stats">
+      <div class="stat"><div class="k">You have to return</div><div class="v ${owe ? 'bad' : ''}">${money(owe)}</div><div class="s">${open.filter(x => x.direction === 'borrowed').length} open</div></div>
+      <div class="stat"><div class="k">You will get back</div><div class="v ${owed ? 'good' : ''}">${money(owed)}</div><div class="s">${open.filter(x => x.direction === 'lent').length} open</div></div>
+    </div>
+    ${open.length ? `<div class="list">${open.map(iouRow).join('')}</div>` : ''}
+    ${settled.length ? `<button class="btn block small" data-act="toggleSettled" style="margin-bottom:12px">${ui.showSettled ? 'Hide' : 'Show'} settled (${settled.length})</button>
+      ${ui.showSettled ? `<div class="list">${settled.map(iouRow).join('')}</div>` : ''}` : ''}
+    ${buttons}`;
 }
 
 function spendRow(x) {
@@ -574,14 +645,18 @@ function viewSummary() {
       <div class="calc">
         <span>Savings & investments</span><span class="v">${money(t.savings)}</span>
         <span>+ Assets</span><span class="v">${money(t.assets)}</span>
+        ${t.owed ? `<span>+ Lent to friends & family</span><span class="v">${money(t.owed)}</span>` : ''}
         <span>− Loans outstanding</span><span class="v">${money(t.debt)}</span>
+        ${t.owe ? `<span>− Borrowed from friends & family</span><span class="v">${money(t.owe)}</span>` : ''}
       </div>
     </div>
     <div class="card"><h3>Own vs owe</h3>
       ${barList([
         { label: '💰 Total savings', value: t.savings, color: 'var(--c1)' },
         { label: '🏠 Total assets', value: t.assets, color: 'var(--c2)' },
-        { label: '💳 Total debt', value: t.debt, color: 'var(--c4)' }
+        ...(t.owed ? [{ label: '⬆️ Friends will return', value: t.owed, color: 'var(--c7)' }] : []),
+        { label: '💳 Loan debt', value: t.debt, color: 'var(--c4)' },
+        ...(t.owe ? [{ label: '⬇️ You owe friends', value: t.owe, color: 'var(--c3)' }] : [])
       ])}
     </div>
     <div class="stats">
@@ -595,7 +670,7 @@ function viewSummary() {
     ${debtItems.length ? `<div class="card"><h3>Debt by loan</h3>${barList(debtItems)}</div>` : ''}
     ${s.savings.length ? `<div class="card"><h3>Savings by type</h3>${barList(groupByType(s.savings, x => x.value || x.invested, SAVING_TYPES))}</div>` : ''}
     ${s.assets.length ? `<div class="card"><h3>Assets by type</h3>${barList(groupByType(s.assets, a => a.value, ASSET_TYPES))}</div>` : ''}
-    ${!have && !t.debt ? emptyBox('📊', 'Add loans, savings and assets to see your full picture here.') : ''}
+    ${!have && !t.debt && !t.owe && !t.owed ? emptyBox('📊', 'Add loans, savings and assets to see your full picture here.') : ''}
     <div class="spacer"></div>`;
 }
 
@@ -661,6 +736,8 @@ document.addEventListener('click', async e => {
     }
     case 'backup': e.preventDefault(); exportJSON(); break;
     case 'install': promptInstall(); break;
+    case 'iou': openForm('ious', { direction: el.dataset.dir }); break;
+    case 'toggleSettled': ui.showSettled = !ui.showSettled; render(); break;
   }
 });
 
@@ -704,6 +781,7 @@ function exportCSV() {
   s.loans.forEach(l => rows.push(['Loan', l.name, l.type, l.outstanding, l.emi, l.rate, '', l.principal ? 'original ' + l.principal : '']));
   s.savings.forEach(x => rows.push(['Saving', x.name, x.type, x.value || x.invested, x.monthly || '', x.rate || '', x.maturity || '', 'invested ' + x.invested]));
   s.assets.forEach(a => rows.push(['Asset', a.name, a.type, a.value, '', '', '', a.note || '']));
+  (s.ious || []).forEach(x => rows.push([x.direction === 'borrowed' ? 'Borrowed from' : 'Lent to', x.person, 'left ' + Calc.iouLeft(x), x.amount, '', '', x.date + (x.dueDate ? ' → ' + x.dueDate : ''), x.note || '']));
   const csv = rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
   download(`moneymap-${todayISO()}.csv`, csv, 'text/csv');
 }

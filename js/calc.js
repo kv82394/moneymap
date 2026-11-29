@@ -97,6 +97,19 @@ const Calc = {
     return { interest, principal };
   },
 
+  // Money borrowed from / lent to friends & family (no interest).
+  iouLeft(x) {
+    return Math.max(0, Number(x.amount || 0) - Number(x.repaid || 0));
+  },
+
+  iouTotals(s) {
+    const list = s.ious || [];
+    return {
+      owe: this.sum(list.filter(x => x.direction === 'borrowed'), x => this.iouLeft(x)),
+      owed: this.sum(list.filter(x => x.direction === 'lent'), x => this.iouLeft(x))
+    };
+  },
+
   payoffDate(months) {
     const d = new Date();
     d.setMonth(d.getMonth() + months);
@@ -116,11 +129,12 @@ const Calc = {
       if (!p) stuck = true; else debtFreeMonths = Math.max(debtFreeMonths, p.months);
     }
     const remainingInterest = this.sum(s.loans, l => (this.payoff(l.outstanding, l.rate, l.emi) || {}).interest || 0);
+    const { owe, owed } = this.iouTotals(s);
     return {
-      debt, savings, invested, assets, emi, income,
-      netWorth: savings + assets - debt,
+      debt, savings, invested, assets, emi, income, owe, owed,
+      netWorth: savings + assets + owed - debt - owe,
       emiRatio: income > 0 ? emi / income : null,
-      debtToAssets: savings + assets > 0 ? debt / (savings + assets) : null,
+      debtToAssets: savings + assets + owed > 0 ? (debt + owe) / (savings + assets + owed) : null,
       debtFreeMonths, stuck, remainingInterest
     };
   }
