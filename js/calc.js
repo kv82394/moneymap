@@ -132,6 +132,8 @@ const Calc = {
     const { owe, owed } = this.iouTotals(s);
     return {
       debt, savings, invested, assets, emi, income, owe, owed,
+      owned: savings + assets + owed,
+      totalDebt: debt + owe,
       netWorth: savings + assets + owed - debt - owe,
       emiRatio: income > 0 ? emi / income : null,
       debtToAssets: savings + assets + owed > 0 ? (debt + owe) / (savings + assets + owed) : null,

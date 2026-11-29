@@ -415,8 +415,9 @@ function viewHome() {
     ${ui.installEvent ? `<div class="card install-card"><span style="font-size:26px">📲</span><div style="flex:1"><b>Install MoneyMap</b><div class="muted small">Add it to your home screen. Works offline.</div></div><button class="btn primary small" data-act="install">Install</button></div>` : ''}
     ${m.income ? `<div class="card"><h3>Where your income goes</h3>${allocBar(parts)}${legend(parts)}</div>` : ''}
     <div class="stats">
-      <div class="stat"><div class="k">Net worth</div><div class="v ${t.netWorth < 0 ? 'bad' : ''}">${signed(t.netWorth)}</div><div class="s">what you own − what you owe</div></div>
-      <div class="stat"><div class="k">Total debt</div><div class="v">${money(t.debt)}</div><div class="s">${s.loans.length} loan${s.loans.length === 1 ? '' : 's'}</div></div>
+      <div class="stat" style="grid-column:span 2">${infoBtn('networth')}<div class="k">Net worth</div><div class="v ${t.netWorth < 0 ? 'bad' : ''}">${signed(t.netWorth)}</div><div class="s">total owned − total debt</div></div>
+      <div class="stat">${infoBtn('owned')}<div class="k">Total owned</div><div class="v good">${money(t.owned)}</div><div class="s">savings + assets${t.owed ? ' + lent' : ''}</div></div>
+      <div class="stat">${infoBtn('debt')}<div class="k">Total debt</div><div class="v ${t.totalDebt ? 'bad' : ''}">${money(t.totalDebt)}</div><div class="s">${t.owe ? `loans ${money(t.debt)} + friends ${money(t.owe)}` : `${s.loans.length} loan${s.loans.length === 1 ? '' : 's'}`}</div></div>
     </div>
     ${iouSection()}
     <div class="section-title"><h2>Recent spends</h2><span>${money(m.spent)} this month</span></div>
@@ -424,6 +425,54 @@ function viewHome() {
       <button class="btn block" data-act="goto" data-tab="expenses" data-sub="spends">See all spends</button>`
       : emptyBox('🧾', 'Log daily spends (food, fuel, shopping) to see what\'s really left.', '+ Add a spend', 'spends')}
     <div class="spacer"></div>`;
+}
+
+/* ---------- ⓘ "how is this calculated" popups ---------- */
+const infoBtn = what => `<button class="info-btn" data-act="explain" data-what="${what}" aria-label="How is this calculated?">i</button>`;
+
+function explainLines(title, items, emptyText) {
+  const rows = items.filter(i => i.value > 0);
+  return `<div class="ex-group"><div class="ex-head"><span>${title}</span><b>${money(Calc.sum(rows, i => i.value))}</b></div>
+    ${rows.length ? rows.map(i => `<div class="ex-row"><span>${esc(i.label)}</span><span>${money(i.value)}</span></div>`).join('')
+      : `<div class="ex-row muted"><span>${emptyText}</span><span>${money(0)}</span></div>`}</div>`;
+}
+
+function openExplain(what) {
+  const s = S(), t = Calc.totals(s, ui.month);
+  const open = dir => (s.ious || []).filter(x => x.direction === dir && Calc.iouLeft(x) > 0)
+    .map(x => ({ label: x.person + (x.repaid ? ` (${money(x.amount)} − ${money(x.repaid)} returned)` : ''), value: Calc.iouLeft(x) }));
+  const ownedParts = () =>
+    explainLines('💰 Savings & investments', s.savings.map(x => ({ label: x.name + (x.value ? ' (current value)' : ' (invested)'), value: Number(x.value || x.invested) })), 'No savings added') +
+    explainLines('🏠 Assets', s.assets.map(a => ({ label: a.name, value: Number(a.value) })), 'No assets added') +
+    explainLines('⬆️ Money lent to friends (still to get back)', open('lent'), 'Nothing lent');
+  const debtParts = () =>
+    explainLines('💳 Loans (amount left to repay)', s.loans.map(l => ({ label: l.name, value: Number(l.outstanding) })), 'No loans') +
+    explainLines('⬇️ Money borrowed from friends (still to return)', open('borrowed'), 'Nothing borrowed');
+
+  const views = {
+    owned: ['Total owned', 'Everything you own today.', `${ownedParts()}
+      <div class="ex-total"><span>Total owned</span><b>${money(t.owned)}</b></div>`],
+    debt: ['Total debt', 'Everything you still have to pay back. Only the amount left counts, not the original amount.', `${debtParts()}
+      <div class="ex-total"><span>Total debt</span><b>${money(t.totalDebt)}</b></div>`],
+    networth: ['Net worth', 'What you would be left with if you sold everything you own and paid off every debt.', `
+      <div class="ex-group"><div class="ex-row"><span>Savings & investments</span><span>${money(t.savings)}</span></div>
+        <div class="ex-row"><span>+ Assets</span><span>${money(t.assets)}</span></div>
+        <div class="ex-row"><span>+ Lent to friends</span><span>${money(t.owed)}</span></div>
+        <div class="ex-head"><span>= Total owned</span><b>${money(t.owned)}</b></div></div>
+      <div class="ex-group"><div class="ex-row"><span>Loans left</span><span>${money(t.debt)}</span></div>
+        <div class="ex-row"><span>+ Borrowed from friends</span><span>${money(t.owe)}</span></div>
+        <div class="ex-head"><span>= Total debt</span><b>${money(t.totalDebt)}</b></div></div>
+      <div class="ex-total"><span>Net worth = ${money(t.owned)} − ${money(t.totalDebt)}</span><b class="${t.netWorth < 0 ? 'bad' : 'good'}">${signed(t.netWorth)}</b></div>`]
+  };
+  const [title, sub, body] = views[what];
+  const form = $('#modalForm');
+  form.innerHTML = `<h2>${title} <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
+    <p class="small muted mt0">${sub}</p>${body}
+    <button type="button" class="btn block" data-close style="margin-top:14px">Got it</button>`;
+  form.oninput = form.onchange = null;
+  form.onsubmit = e => e.preventDefault();
+  form.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $('#modal').close());
+  $('#modal').showModal();
 }
 
 function iouRow(x) {
@@ -660,7 +709,7 @@ function viewSummary() {
       ])}
     </div>
     <div class="stats">
-      <div class="stat"><div class="k">Total debt</div><div class="v bad">${money(t.debt)}</div><div class="s">${money(t.remainingInterest)} interest ahead</div></div>
+      <div class="stat"><div class="k">Total debt</div><div class="v bad">${money(t.totalDebt)}</div><div class="s">${money(t.remainingInterest)} interest ahead</div></div>
       <div class="stat"><div class="k">Total saving</div><div class="v good">${money(t.savings)}</div><div class="s">${money(m.saving)}/mo added</div></div>
       <div class="stat"><div class="k">EMI to income</div><div class="v ${emiCls}">${t.emiRatio == null ? '—' : pct(t.emiRatio)}</div><div class="s">healthy: under 30–40%</div></div>
       <div class="stat"><div class="k">Savings rate</div><div class="v ${saveRate != null && saveRate >= .2 ? 'good' : ''}">${saveRate == null ? '—' : pct(saveRate)}</div><div class="s">target: 20%+ of income</div></div>
@@ -738,6 +787,7 @@ document.addEventListener('click', async e => {
     case 'install': promptInstall(); break;
     case 'iou': openForm('ious', { direction: el.dataset.dir }); break;
     case 'toggleSettled': ui.showSettled = !ui.showSettled; render(); break;
+    case 'explain': openExplain(el.dataset.what); break;
   }
 });
 

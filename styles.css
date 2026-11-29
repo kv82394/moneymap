@@ -267,3 +267,21 @@ dialog h2 { margin: 0 0 14px; font-size: 19px; display: flex; justify-content: s
 .mt0 { margin-top: 0; }
 .right { text-align: right; }
 .spacer { height: 70px; }
+
+/* ---------- ⓘ calculation popups ---------- */
+.stat { position: relative; }
+.info-btn {
+  position: absolute; top: 8px; right: 8px; width: 22px; height: 22px; border-radius: 50%;
+  border: 1.5px solid var(--muted); background: none; color: var(--muted);
+  font: italic 700 12px/1 Georgia, serif; display: grid; place-items: center; padding: 0;
+}
+.info-btn::after { content: ""; position: absolute; inset: -10px; } /* bigger tap area */
+.info-btn:active { background: var(--card-2); }
+.ex-group { background: var(--card-2); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+.ex-head { display: flex; justify-content: space-between; gap: 10px; font-weight: 600; font-size: 14px; }
+.ex-group .ex-head:first-child { margin-bottom: 4px; }
+.ex-group .ex-head:last-child:not(:first-child) { border-top: 1px solid var(--line); padding-top: 6px; margin-top: 4px; }
+.ex-row { display: flex; justify-content: space-between; gap: 10px; font-size: 13.5px; padding: 3px 0; }
+.ex-row span:first-child { color: var(--muted); }
+.ex-total { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px; border: 1.5px solid var(--brand); border-radius: 12px; font-weight: 600; }
+.ex-total b { font-size: 18px; }
