@@ -1,0 +1,127 @@
+// Pure money maths. No DOM access here.
+
+const Calc = {
+  sum(list, f = x => x) {
+    return list.reduce((a, x) => a + (Number(f(x)) || 0), 0);
+  },
+
+  monthKey(d = new Date()) {
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+  },
+
+  addMonths(monthKey, n) {
+    const [y, m] = monthKey.split('-').map(Number);
+    return this.monthKey(new Date(y, m - 1 + n, 1));
+  },
+
+  // Is this loan still being paid in the given month?
+  loanActive(loan, month) {
+    return Number(loan.outstanding) > 0 || (loan.paidMonths || []).some(p => p.month === month);
+  },
+
+  monthIncome(s, month) {
+    return this.sum(s.incomes.filter(i => i.kind === 'onetime' ? i.month === month : true), i => i.amount);
+  },
+
+  // Everything for the "Free to spend" banner and the dashboard.
+  monthSummary(s, month) {
+    const income = this.monthIncome(s, month);
+    const emi = this.sum(s.loans.filter(l => this.loanActive(l, month)), l => l.emi);
+    const fixed = this.sum(s.expenses, e => e.amount);
+    const saving = this.sum(s.savings, x => x.monthly);
+    const committed = emi + fixed + saving;
+    const freeToSpend = income - committed;
+    const monthSpends = s.spends.filter(x => (x.date || '').slice(0, 7) === month);
+    const spent = this.sum(monthSpends, x => x.amount);
+    const left = freeToSpend - spent;
+
+    // Daily allowance for the rest of the current month.
+    let daysLeft = null, perDay = null;
+    const now = new Date();
+    if (month === this.monthKey(now)) {
+      const last = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      daysLeft = last - now.getDate() + 1;
+      perDay = left > 0 ? left / daysLeft : 0;
+    }
+    return { income, emi, fixed, saving, committed, freeToSpend, spent, left, daysLeft, perDay, monthSpends };
+  },
+
+  // Spending per category this month (fixed + day-to-day).
+  categorySpend(s, month) {
+    const out = {};
+    for (const e of s.expenses) out[e.category] = (out[e.category] || 0) + Number(e.amount || 0);
+    for (const x of s.spends) {
+      if ((x.date || '').slice(0, 7) === month) out[x.category] = (out[x.category] || 0) + Number(x.amount || 0);
+    }
+    return out;
+  },
+
+  budgetStatus(s, month) {
+    const spend = this.categorySpend(s, month);
+    return Object.entries(s.budgets)
+      .filter(([, limit]) => Number(limit) > 0)
+      .map(([cat, limit]) => {
+        const used = spend[cat] || 0;
+        return { cat, limit: Number(limit), used, pct: used / Number(limit) };
+      })
+      .sort((a, b) => b.pct - a.pct);
+  },
+
+  // Months to clear a loan with a fixed EMI. Returns null if the EMI never covers the interest.
+  payoff(principal, annualRate, emi) {
+    const P = Number(principal), E = Number(emi), r = Number(annualRate) / 1200;
+    if (!(P > 0)) return { months: 0, interest: 0 };
+    if (!(E > 0)) return null;
+    if (r === 0) return { months: Math.ceil(P / E), interest: 0 };
+    if (E <= P * r) return null;
+    const n = -Math.log(1 - (r * P) / E) / Math.log(1 + r);
+    return { months: Math.ceil(n), interest: Math.max(0, n * E - P) };
+  },
+
+  // What a one-off prepayment saves (EMI kept the same, tenure shrinks).
+  prepayEffect(loan, amount) {
+    const before = this.payoff(loan.outstanding, loan.rate, loan.emi);
+    const after = this.payoff(Math.max(0, loan.outstanding - amount), loan.rate, loan.emi);
+    if (!before || !after) return null;
+    return {
+      monthsSaved: before.months - after.months,
+      interestSaved: before.interest - after.interest,
+      newMonths: after.months
+    };
+  },
+
+  // Split of one EMI into interest and principal at the current balance.
+  emiSplit(loan) {
+    const interest = Number(loan.outstanding) * Number(loan.rate) / 1200;
+    const principal = Math.min(Number(loan.outstanding), Math.max(0, Number(loan.emi) - interest));
+    return { interest, principal };
+  },
+
+  payoffDate(months) {
+    const d = new Date();
+    d.setMonth(d.getMonth() + months);
+    return d;
+  },
+
+  totals(s, month) {
+    const debt = this.sum(s.loans, l => l.outstanding);
+    const savings = this.sum(s.savings, x => x.value || x.invested);
+    const invested = this.sum(s.savings, x => x.invested);
+    const assets = this.sum(s.assets, a => a.value);
+    const income = this.monthIncome(s, month);
+    const emi = this.sum(s.loans.filter(l => Number(l.outstanding) > 0), l => l.emi);
+    let debtFreeMonths = 0, stuck = false;
+    for (const l of s.loans) {
+      const p = this.payoff(l.outstanding, l.rate, l.emi);
+      if (!p) stuck = true; else debtFreeMonths = Math.max(debtFreeMonths, p.months);
+    }
+    const remainingInterest = this.sum(s.loans, l => (this.payoff(l.outstanding, l.rate, l.emi) || {}).interest || 0);
+    return {
+      debt, savings, invested, assets, emi, income,
+      netWorth: savings + assets - debt,
+      emiRatio: income > 0 ? emi / income : null,
+      debtToAssets: savings + assets > 0 ? debt / (savings + assets) : null,
+      debtFreeMonths, stuck, remainingInterest
+    };
+  }
+};

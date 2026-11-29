@@ -1,0 +1,87 @@
+// Storage layer. Everything the app reads/writes goes through `Store`.
+// Today it uses localStorage (data stays on the device). To move to the cloud later,
+// implement the same three methods (load / save / clear) against Firebase/Supabase
+// and swap `Store.backend` — no UI code needs to change.
+
+const STORAGE_KEY = 'moneymap.v1';
+
+const LocalBackend = {
+  async load() {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  },
+  async save(data) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  },
+  async clear() {
+    localStorage.removeItem(STORAGE_KEY);
+  }
+};
+
+function emptyState() {
+  return {
+    version: 1,
+    settings: { currency: 'INR', pinHash: null, name: '' },
+    incomes: [],   // {id, name, amount, kind: 'regular'|'onetime', month: 'YYYY-MM'}
+    expenses: [],  // fixed monthly: {id, name, amount, category, dueDay}
+    spends: [],    // day-to-day: {id, date, amount, category, note}
+    loans: [],     // {id, name, type, outstanding, emi, rate, emiDay, paidMonths: []}
+    savings: [],   // {id, name, type, invested, value, monthly, rate, maturity}
+    assets: [],    // {id, name, type, value, note}
+    budgets: {}    // {category: monthlyLimit}
+  };
+}
+
+const Store = {
+  backend: LocalBackend,
+  state: emptyState(),
+
+  async init() {
+    const data = await this.backend.load();
+    // Merge with defaults so older backups gain any newly added fields.
+    this.state = Object.assign(emptyState(), data || {});
+    this.state.settings = Object.assign(emptyState().settings, this.state.settings);
+    return this.state;
+  },
+
+  async persist() {
+    await this.backend.save(this.state);
+  },
+
+  uid() {
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  },
+
+  async upsert(collection, item) {
+    const list = this.state[collection];
+    if (!item.id) {
+      item.id = this.uid();
+      item.createdAt = new Date().toISOString();
+      list.push(item);
+    } else {
+      const i = list.findIndex(x => x.id === item.id);
+      if (i >= 0) list[i] = { ...list[i], ...item };
+      else list.push(item);
+    }
+    await this.persist();
+    return item;
+  },
+
+  async remove(collection, id) {
+    this.state[collection] = this.state[collection].filter(x => x.id !== id);
+    await this.persist();
+  },
+
+  async replaceAll(data) {
+    this.state = Object.assign(emptyState(), data);
+    this.state.settings = Object.assign(emptyState().settings, data.settings || {});
+    await this.persist();
+  },
+
+  async reset() {
+    const settings = { ...this.state.settings, pinHash: null };
+    this.state = emptyState();
+    this.state.settings.currency = settings.currency;
+    await this.persist();
+  }
+};
