@@ -47,10 +47,20 @@ git branch -M main && git remote add origin https://github.com/<your-username>/m
 | `js/app.js` | Screens, forms, charts, PIN lock, backup/export |
 | `sw.js`, `manifest.webmanifest`, `icons/` | What makes it installable and offline |
 
-## Moving to cloud + login later
-All reads and writes go through `Store` in `js/store.js`. To add sync:
-1. Add Firebase Auth or Supabase Auth (Google / email login).
-2. Write a `CloudBackend` with the same `load()`, `save(data)` and `clear()` methods, storing the state per user ID.
-3. Set `Store.backend = CloudBackend` after login. Keep `LocalBackend` as an offline cache if you like.
+## Login & cloud sync (Firebase, free Spark plan)
+Signing in is optional. Without it, data stays only on the device. With it, data is saved to Firestore and synced live across devices.
 
-No UI code needs to change.
+- `js/firebase-config.js` holds the Firebase web config (`null` turns login off).
+- `js/cloud.js` handles sign-in (Google or email/password) and sync. The app saves locally first and uploads about a second later. It works offline and uploads when the connection returns.
+- Data is one Firestore document per user at `users/{uid}`. The PIN and backup date stay on each device.
+- `firestore.rules` lets each user read and write only their own document.
+
+### One-time Firebase setup
+1. Go to console.firebase.google.com and create a project (Analytics not needed).
+2. **Authentication → Sign-in method:** turn on **Google** and **Email/Password**.
+3. **Authentication → Settings → Authorized domains:** add `<your-username>.github.io`.
+4. **Firestore Database → Create database** (production mode). Then open **Rules**, paste in `firestore.rules`, and **Publish**.
+5. **Project settings → Your apps → Web:** copy the `firebaseConfig` into `js/firebase-config.js` as `window.FIREBASE_CONFIG = { ... };`.
+6. Bump `VERSION` in `sw.js` and push.
+
+**First sign-in on a device:** if both the device and the account already have different data, the app asks which one to keep.

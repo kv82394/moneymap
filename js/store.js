@@ -59,6 +59,8 @@ const Store = {
 
   async persist() {
     await this.backend.save(this.state);
+    // Copy the change to the cloud when signed in (see cloud.js).
+    if (typeof Cloud !== 'undefined') Cloud.changed();
   },
 
   uid() {

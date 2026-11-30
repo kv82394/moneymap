@@ -8,7 +8,7 @@ const CATEGORIES = [
   ['Personal Care', '💇'], ['Travel', '✈️'], ['Other', '📦']
 ];
 const LOAN_TYPES = [['Home', '🏠'], ['Car', '🚗'], ['Two-wheeler', '🏍️'], ['Personal', '👤'], ['Education', '🎓'], ['Gold', '🪙'], ['Credit Card', '💳'], ['Business', '💼'], ['Other', '📄']];
-const SAVING_TYPES = [['Stock', '📈'], ['Mutual Fund / SIP', '📊'], ['FD', '🏦'], ['RD', '🔁'], ['PPF / EPF / NPS', '🧓'], ['Gold', '🪙'], ['Savings Account', '💰'], ['Other', '📦']];
+const SAVING_TYPES = [['Stock', '📈'], ['Mutual Fund / SIP', '📊'], ['FD', '🏦'], ['RD', '🔁'], ['PPF / EPF / NPS', '🧓'], ['LIC / Insurance', '🛡️'], ['Gold', '🪙'], ['Savings Account', '💰'], ['Other', '📦']];
 const ASSET_TYPES = [['Property', '🏠'], ['Land', '🌳'], ['Car', '🚗'], ['Bike', '🏍️'], ['Gold / Jewellery', '💍'], ['Electronics', '💻'], ['Other', '📦']];
 const CURRENCIES = [
   ['INR', 'en-IN', 'Indian Rupee'], ['USD', 'en-US', 'US Dollar'], ['EUR', 'de-DE', 'Euro'], ['GBP', 'en-GB', 'British Pound'],
@@ -185,12 +185,12 @@ const FORMS = {
     fields: [
       { k: 'name', label: 'Name', type: 'text', ph: 'HDFC FD, Nifty 50 SIP, Post Office RD…', req: true },
       { k: 'type', label: 'Type', type: 'select', options: options(SAVING_TYPES), def: 'FD' },
-      { k: 'invested', label: 'Amount invested so far', type: 'money', req: true },
+      { k: 'invested', label: 'Amount invested so far', type: 'money', req: true, hint: 'Goes up automatically each time you mark a monthly instalment as paid.' },
       { k: 'value', label: 'Current value (optional)', type: 'money', hint: 'Leave blank to use the invested amount.' },
       { k: 'monthly', label: 'Monthly contribution', type: 'money', hint: 'RD / SIP / PPF instalment. It is deducted from your free-to-spend amount.',
-        show: v => ['RD', 'Mutual Fund / SIP', 'PPF / EPF / NPS', 'Stock', 'Gold', 'Other'].includes(v.type) },
+        show: v => ['RD', 'Mutual Fund / SIP', 'PPF / EPF / NPS', 'LIC / Insurance', 'Stock', 'Gold', 'Other'].includes(v.type) },
       { k: 'rate', label: 'Interest rate (% per year)', type: 'number', step: '0.01', show: v => ['FD', 'RD', 'PPF / EPF / NPS', 'Savings Account'].includes(v.type) },
-      { k: 'maturity', label: 'Maturity date', type: 'date', show: v => ['FD', 'RD'].includes(v.type) }
+      { k: 'maturity', label: 'Maturity date', type: 'date', show: v => ['FD', 'RD', 'LIC / Insurance'].includes(v.type) }
     ]
   },
   assets: {
@@ -479,7 +479,7 @@ function alerts(m) {
   }
   const hasData = s.incomes.length + s.loans.length + s.expenses.length + s.savings.length + s.spends.length + (s.ious || []).length > 0;
   const last = s.settings.lastBackup ? new Date(s.settings.lastBackup) : null;
-  if (hasData && (!last || Date.now() - last > 30 * 864e5))
+  if (hasData && !Cloud.user && (!last || Date.now() - last > 30 * 864e5))
     out.push(['info', '💾', `Your data lives only on this phone. <a href="#" data-act="backup">Download a backup</a> now and then.`]);
   return out.map(([c, e, t]) => `<div class="alert ${c}"><span>${e}</span><span>${t}</span></div>`).join('');
 }
@@ -498,6 +498,9 @@ function viewHome() {
   return `
     ${heroCard(m)}
     ${alerts(m)}
+    ${Cloud.enabled && Cloud.ready && !Cloud.user && hasAnyData(s) && !s.settings.hideCloudTip ? `<div class="card install-card">
+      <span style="font-size:26px">☁️</span><div style="flex:1"><b>Save your data online</b><div class="muted small">Sign in so nothing is lost if you change or lose your phone.</div></div>
+      <button class="btn primary small" data-act="openSettings">Sign in</button><button class="icon-btn" data-act="hideCloudTip" aria-label="Dismiss">✕</button></div>` : ''}
     ${ui.installEvent ? `<div class="card install-card"><span style="font-size:26px">📲</span><div style="flex:1"><b>Install MoneyMap</b><div class="muted small">Add it to your home screen. Works offline.</div></div><button class="btn primary small" data-act="install">Install</button></div>` : ''}
     ${m.income ? `<div class="card"><h3>Where your income goes</h3>${allocBar(parts)}${legend(parts)}</div>` : ''}
     <div class="stats">
@@ -794,6 +797,27 @@ function viewLoans() {
     <div class="spacer"></div>`;
 }
 
+// RD / SIP / LIC / PPF instalments for the month being viewed, each with a "Mark paid" button.
+// Marking paid adds the instalment to "invested" (and to current value, if one is set).
+function instalmentsSection() {
+  const due = S().savings.filter(x => Calc.at(x, 'monthly', ui.month) > 0);
+  if (!due.length) return '';
+  const paidOf = x => (x.paidMonths || []).find(p => p.month === ui.month);
+  const paid = due.filter(paidOf);
+  return `<div class="section-title"><h2>Instalments for ${monthName(ui.month)}</h2>
+      <span>${paid.length} of ${due.length} paid</span></div>
+    <div class="list">${due.map(x => {
+      const p = paidOf(x), amt = p ? p.amount : Calc.at(x, 'monthly', ui.month);
+      return `<div class="row">
+        <span class="ic">${icon(SAVING_TYPES, x.type)}</span>
+        <span class="main"><div class="t">${esc(x.name)}</div>
+          <div class="d">${money(amt)} · ${p ? `<span class="good">added to invested</span>` : 'not paid yet'}</div></span>
+        ${p ? `<button class="btn small" data-act="savUndo" data-id="${x.id}">✓ Paid · Undo</button>`
+            : `<button class="btn small primary" data-act="savPaid" data-id="${x.id}">Mark paid</button>`}
+      </div>`;
+    }).join('')}</div>`;
+}
+
 function viewWealth() {
   const s = S(), sub = ui.sub.wealth;
   const seg = `<div class="seg">${[['savings', 'Savings & investments'], ['assets', 'Assets']]
@@ -811,7 +835,9 @@ function viewWealth() {
         <div class="stat"><div class="k">Current value</div><div class="v good">${money(value)}</div><div class="s">invested ${money(invested)}</div></div>
         <div class="stat"><div class="k">Gain / loss</div><div class="v ${gain < 0 ? 'bad' : 'good'}">${signed(gain)}</div><div class="s">${invested ? (gain >= 0 ? '+' : '') + pct(gain / invested, 1) : ''}${monthly ? ' · ' + money(monthly) + '/mo going in' : ''}</div></div>
       </div>
+      ${instalmentsSection()}
       <div class="card"><h3>By type</h3><div class="donut-wrap">${donut(groups, money(value), 'total')}${legend(groups, true)}</div></div>
+      <div class="section-title"><h2>All savings</h2></div>
       <div class="list">${list.map(x => {
         const v = x.value || x.invested, g = v - x.invested;
         const bits = [x.type];
@@ -936,6 +962,27 @@ document.addEventListener('click', async e => {
       await Store.persist(); render(); toast(`Balance reduced by ${money(principal)}`);
       break;
     }
+    case 'savPaid': {
+      const x = s.savings.find(v => v.id === el.dataset.id);
+      if (!x || (x.paidMonths || []).some(p => p.month === ui.month)) break;
+      const amount = Calc.at(x, 'monthly', ui.month);
+      const addValue = Number(x.value) > 0;
+      x.invested = Math.round((Number(x.invested) || 0) + amount);
+      if (addValue) x.value = Math.round(Number(x.value) + amount);
+      x.paidMonths = [...(x.paidMonths || []), { month: ui.month, amount, addValue }];
+      await Store.persist(); render(); toast(`${money(amount)} added to ${x.name}`);
+      break;
+    }
+    case 'savUndo': {
+      const x = s.savings.find(v => v.id === el.dataset.id);
+      const p = x && (x.paidMonths || []).find(q => q.month === ui.month);
+      if (!p) break;
+      x.invested = Math.max(0, Math.round(Number(x.invested) - p.amount));
+      if (p.addValue && Number(x.value) > 0) x.value = Math.max(0, Math.round(Number(x.value) - p.amount));
+      x.paidMonths = x.paidMonths.filter(q => q !== p);
+      await Store.persist(); render(); toast('Undone');
+      break;
+    }
     case 'unpaid': {
       const l = s.loans.find(x => x.id === el.dataset.id);
       const p = (l.paidMonths || []).find(x => x.month === ui.month);
@@ -952,6 +999,8 @@ document.addEventListener('click', async e => {
     case 'toggleSettled': ui.showSettled = !ui.showSettled; render(); break;
     case 'explain': openExplain(el.dataset.what); break;
     case 'carry': openCarryForm(); break;
+    case 'openSettings': openSettings(); break;
+    case 'hideCloudTip': s.settings.hideCloudTip = true; await Store.persist(); render(); break;
   }
 });
 
@@ -969,7 +1018,8 @@ document.addEventListener('input', e => {
 });
 
 $('#fab').onclick = () => openForm(fabTarget());
-$('#modal').addEventListener('click', e => { if (e.target.id === 'modal') e.target.close(); });
+$('#modal').addEventListener('click', e => { if (e.target.id === 'modal' && !ui.modalLocked) e.target.close(); });
+$('#modal').addEventListener('cancel', e => { if (ui.modalLocked) e.preventDefault(); });
 
 /* ================= settings, backup, install ================= */
 function download(name, text, type) {
@@ -1031,6 +1081,7 @@ function openSettings() {
   const s = S();
   const form = $('#modalForm');
   form.innerHTML = `<h2>Settings <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
+    ${accountCardHTML()}
     <label class="f"><span>Currency</span><select id="setCurrency">${CURRENCIES.map(([c, , n]) =>
       `<option value="${c}" ${c === s.settings.currency ? 'selected' : ''}>${c} — ${n}</option>`).join('')}</select></label>
 
@@ -1052,7 +1103,7 @@ function openSettings() {
 
     <div class="card" style="box-shadow:none;background:var(--card-2)">
       <h3>Backup & export</h3>
-      <p class="small muted mt0">Your data is stored only on this device. Keep a backup file in Google Drive / iCloud / email.${s.settings.lastBackup ? ' Last backup: ' + dateLong(s.settings.lastBackup.slice(0, 10)) + '.' : ''}</p>
+      <p class="small muted mt0">${Cloud.user ? 'Your data is also saved in your account. A backup file is still handy to keep.' : 'Your data is stored only on this device. Keep a backup file in Google Drive / iCloud / email.'}${s.settings.lastBackup ? ' Last backup: ' + dateLong(s.settings.lastBackup.slice(0, 10)) + '.' : ''}</p>
       <div class="btn-row" style="flex-wrap:wrap">
         <button type="button" class="btn small primary" id="bkJson">Download backup</button>
         <button type="button" class="btn small" id="bkImport">Restore backup</button>
@@ -1068,7 +1119,7 @@ function openSettings() {
     </div>` : ''}
 
     <button type="button" class="btn danger block" id="resetAll">Erase all data</button>
-    <p class="small muted" style="text-align:center">MoneyMap · works offline · no account needed</p>`;
+    <p class="small muted" style="text-align:center">MoneyMap · works offline · account optional</p>`;
   form.onsubmit = e => e.preventDefault();
   form.oninput = form.onchange = null;
   form.querySelector('[data-close]').onclick = () => $('#modal').close();
@@ -1086,12 +1137,167 @@ function openSettings() {
   form.querySelector('#bkCsv').onclick = exportCSV;
   const ib = form.querySelector('#instBtn'); if (ib) ib.onclick = promptInstall;
   form.querySelector('#resetAll').onclick = async () => {
-    if (!confirm('Erase ALL income, loans, expenses, savings and assets from this device? This cannot be undone unless you have a backup.')) return;
+    if (!confirm(`Erase ALL income, loans, expenses, savings and assets from this device${Cloud.user ? ' AND your account' : ''}? This cannot be undone unless you have a backup.`)) return;
     await Store.reset(); $('#modal').close(); render(); toast('All data erased');
   };
   if (!$('#modal').open) $('#modal').showModal();
 }
 $('#settingsBtn').onclick = openSettings;
+
+/* ================= account & cloud sync UI ================= */
+const GOOGLE_G = `<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34.1 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34.1 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>`;
+
+function timeAgo(ms) {
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.round(s / 60) + ' min ago';
+  if (s < 86400) return Math.round(s / 3600) + ' h ago';
+  return new Date(ms).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+}
+
+function accountCardHTML() {
+  if (!Cloud.enabled) return '';
+  const u = Cloud.user;
+  if (!u) {
+    return `<div class="card soft" id="acctCard"><h3>Account</h3>
+      <p class="small muted mt0">Sign in to save your data online and use it on more than one phone or computer. Without signing in, data stays only on this device.</p>
+      ${!Cloud.ready
+        ? `<p class="small mt0">${Cloud.status === 'offline' ? 'You are offline. Sign-in will be available when you are back online.' : 'Loading…'}</p>`
+        : `<div class="acct-btns">
+            <button type="button" class="btn block google-btn" data-acct="google">${GOOGLE_G}<span>Continue with Google</span></button>
+            <button type="button" class="btn block" data-acct="email">✉️ <span>Continue with email</span></button>
+          </div>
+          ${isIOS && isStandalone() ? '<p class="small muted">On the iPhone home-screen app, Google sign-in may not open. Use email, or sign in once from Safari.</p>' : ''}
+          ${Cloud.error ? `<p class="small bad">${esc(Cloud.error)}</p>` : ''}`}
+    </div>`;
+  }
+  const last = Cloud.meta().lastSaved;
+  const status = {
+    connecting: 'Connecting…',
+    saving: 'Saving…',
+    synced: '✓ All changes saved to your account' + (last ? ' · ' + timeAgo(last) : ''),
+    offline: 'Offline. Changes will upload when you are back online.',
+    error: 'Could not save: ' + Cloud.error
+  }[Cloud.status] || '';
+  return `<div class="card soft" id="acctCard"><h3>Account</h3>
+    <div class="acct-user">
+      ${u.photoURL ? `<img src="${esc(u.photoURL)}" alt="" width="38" height="38" referrerpolicy="no-referrer">`
+        : `<span class="acct-avatar">${esc((u.email || '?')[0].toUpperCase())}</span>`}
+      <div style="min-width:0"><b>${esc(u.displayName || u.email)}</b>${u.displayName ? `<div class="small muted">${esc(u.email)}</div>` : ''}</div>
+    </div>
+    <p class="small ${Cloud.status === 'error' ? 'bad' : Cloud.status === 'synced' ? 'good' : 'muted'}" style="margin:10px 0 0">${esc(status)}</p>
+    <div class="btn-row">
+      <button type="button" class="btn small" data-acct="sync">Sync now</button>
+      <button type="button" class="btn small danger" data-acct="signout">Sign out</button>
+    </div>
+  </div>`;
+}
+
+function refreshAccountCard() {
+  const card = document.getElementById('acctCard');
+  if (card) card.outerHTML = accountCardHTML();
+}
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-acct]');
+  if (!b) return;
+  const act = b.dataset.acct;
+  if (act === 'google') {
+    b.disabled = true;
+    try { await Cloud.signInGoogle(); toast('Signed in'); }
+    catch (err) { Cloud.error = err.message; }
+    refreshAccountCard();
+  } else if (act === 'email') openEmailSignIn();
+  else if (act === 'sync') { await Cloud.upload(); toast(Cloud.status === 'synced' ? 'Saved to your account' : 'Could not sync right now'); }
+  else if (act === 'signout') openSignOut();
+});
+
+function openEmailSignIn() {
+  const form = $('#modalForm');
+  form.innerHTML = `<h2>Continue with email <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
+    <label class="f"><span>Email</span><input name="email" type="email" autocomplete="email" inputmode="email"></label>
+    <label class="f"><span>Password</span><input name="password" type="password" autocomplete="current-password" minlength="6">
+      <small>At least 6 characters.</small></label>
+    <p class="small bad" id="authErr" style="min-height:18px;margin:0 0 8px"></p>
+    <div class="modal-actions stacked">
+      <button type="submit" class="btn primary">Sign in</button>
+      <button type="button" class="btn" data-create>Create a new account</button>
+      <button type="button" class="btn link-btn" data-forgot>Forgot password?</button>
+      <button type="button" class="btn" data-back>Back</button>
+    </div>`;
+  form.oninput = form.onchange = null;
+  const err = form.querySelector('#authErr');
+  const vals = () => ({ email: form.elements.email.value.trim(), password: form.elements.password.value });
+  const busy = on => form.querySelectorAll('button').forEach(x => x.disabled = on);
+  const run = async (fn, okMsg) => {
+    err.textContent = '';
+    busy(true);
+    try { await fn(); toast(okMsg); openSettings(); }
+    catch (x) { err.textContent = x.message; }
+    finally { busy(false); }
+  };
+  form.querySelector('[data-close]').onclick = () => $('#modal').close();
+  form.querySelector('[data-back]').onclick = openSettings;
+  form.onsubmit = e => { e.preventDefault(); const v = vals(); run(() => Cloud.signInEmail(v.email, v.password), 'Signed in'); };
+  form.querySelector('[data-create]').onclick = () => { const v = vals(); run(() => Cloud.createAccount(v.email, v.password), 'Account created'); };
+  form.querySelector('[data-forgot]').onclick = async () => {
+    const { email } = vals();
+    if (!email) { err.textContent = 'Type your email first, then tap “Forgot password?”.'; return; }
+    err.textContent = '';
+    try { await Cloud.resetPassword(email); toast('Password reset email sent'); }
+    catch (x) { err.textContent = x.message; }
+  };
+  if (!$('#modal').open) $('#modal').showModal();
+}
+
+function openSignOut() {
+  const form = $('#modalForm');
+  form.innerHTML = `<h2>Sign out <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
+    <p class="small muted mt0">Your data stays saved in your account and comes back when you sign in again.</p>
+    <div class="modal-actions stacked">
+      <button type="button" class="btn primary" data-out="remove">Sign out and remove data from this phone</button>
+      <button type="button" class="btn" data-out="keep">Sign out, keep data on this phone</button>
+      <button type="button" class="btn" data-back>Cancel</button>
+    </div>`;
+  form.oninput = form.onchange = null;
+  form.onsubmit = e => e.preventDefault();
+  form.querySelector('[data-close]').onclick = () => $('#modal').close();
+  form.querySelector('[data-back]').onclick = openSettings;
+  form.querySelectorAll('[data-out]').forEach(b => b.onclick = async () => {
+    await Cloud.signOut(b.dataset.out === 'remove');
+    render();
+    openSettings();
+    toast('Signed out');
+  });
+}
+
+// Shown when this device and the account both hold different data. Must be answered.
+function askConflict({ phone, cloud, cloudSavedAt }) {
+  const count = s => ['incomes', 'expenses', 'spends', 'loans', 'savings', 'assets', 'ious'].reduce((a, k) => a + (s[k] || []).length, 0);
+  return new Promise(resolve => {
+    const form = $('#modalForm');
+    form.innerHTML = `<h2>Which data should we keep?</h2>
+      <p class="small muted mt0">This device and your account have different data. Choose one; the other will be replaced.</p>
+      <div class="ex-group"><div class="ex-head"><span>☁️ Your account</span><b>${count(cloud)} entries</b></div>
+        <div class="ex-row"><span>Last saved</span><span>${new Date(cloudSavedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span></div></div>
+      <div class="ex-group"><div class="ex-head"><span>📱 This device</span><b>${count(phone)} entries</b></div></div>
+      <div class="modal-actions stacked">
+        <button type="button" class="btn primary" data-pick="cloud">Use my account's data</button>
+        <button type="button" class="btn" data-pick="phone">Use this device's data (replace account)</button>
+      </div>
+      <p class="small muted">Tip: download a backup from Settings first if you are unsure.</p>`;
+    form.oninput = form.onchange = null;
+    form.onsubmit = e => e.preventDefault();
+    ui.modalLocked = true;
+    form.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => {
+      ui.modalLocked = false;
+      $('#modal').close();
+      resolve(b.dataset.pick);
+    });
+    if (!$('#modal').open) $('#modal').showModal();
+  });
+}
+
 
 function openReminders() {
   const list = reminders();
@@ -1184,6 +1390,10 @@ document.addEventListener('visibilitychange', () => {
   await Store.init();
   showLock();
   render();
+  Cloud.onChange = () => { refreshAccountCard(); render(); };
+  Cloud.onRemote = () => render();
+  Cloud.askConflict = askConflict;
+  Cloud.init();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

@@ -321,3 +321,13 @@ dialog h2 { margin: 0 0 14px; font-size: 19px; display: flex; justify-content: s
 .switch-row input[type=checkbox]:checked::after { transform: translateX(18px); }
 .modal-actions.stacked { flex-direction: column; }
 .row.dim { opacity: .55; }
+
+/* ---------- account ---------- */
+.card.soft { box-shadow: none; background: var(--card-2); }
+.acct-btns { display: grid; gap: 8px; }
+.acct-btns .btn { display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--card); border: 1px solid var(--line); }
+.acct-user { display: flex; align-items: center; gap: 10px; }
+.acct-user img, .acct-avatar { width: 38px; height: 38px; border-radius: 50%; flex: none; }
+.acct-avatar { display: grid; place-items: center; background: var(--brand); color: #fff; font-weight: 700; }
+.acct-user b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-btn { background: none !important; color: var(--brand-ink); padding: 6px; }
