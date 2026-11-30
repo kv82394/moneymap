@@ -319,3 +319,5 @@ dialog h2 { margin: 0 0 14px; font-size: 19px; display: flex; justify-content: s
 }
 .switch-row input[type=checkbox]:checked { background: var(--brand); }
 .switch-row input[type=checkbox]:checked::after { transform: translateX(18px); }
+.modal-actions.stacked { flex-direction: column; }
+.row.dim { opacity: .55; }

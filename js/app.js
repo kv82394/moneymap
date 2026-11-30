@@ -144,7 +144,7 @@ const FORMS = {
       { k: 'name', label: 'Name', type: 'text', ph: 'Rent, Maid, Netflix, Insurance…', req: true },
       { k: 'amount', label: 'Amount per month', type: 'money', req: true },
       { k: 'category', label: 'Category', type: 'select', options: options(CATEGORIES), def: 'Rent & Housing' },
-      { k: 'dueDay', label: 'Due on day of month (optional)', type: 'day', hint: 'Shows a reminder on Home 3 days before.' }
+      { k: 'dueDay', label: 'Due on day of month (optional)', type: 'day', hint: 'Shows in the 🔔 reminders 3 days before.' }
     ]
   },
   spends: {
@@ -248,48 +248,111 @@ function applyShow(form, def) {
   }
 }
 
+// Collections whose monthly amount can change over time, and the field that holds it.
+const TIMELINE = { incomes: 'amount', expenses: 'amount', savings: 'monthly', loans: 'emi' };
+// Collections where "delete" can instead mean "stop from next month, keep the past".
+const STOPPABLE = ['incomes', 'expenses'];
+const isRecurring = (col, item) => !!TIMELINE[col] && !(col === 'incomes' && item.kind === 'onetime');
+
+// "₹20,000 until Nov 2026 / ₹25,000 from Dec 2026" rows for the edit form.
+function timelineRows(item, field) {
+  const steps = [{ from: item.from || null, value: Number(item[field]) || 0 }, ...(item.history || [])];
+  return steps.map((st, i) => {
+    const next = steps[i + 1];
+    const end = next ? Calc.addMonths(next.from, -1) : item.until || null;
+    const range = st.from && end ? `${monthName(st.from)} – ${monthName(end)}`
+      : st.from ? `From ${monthName(st.from)}` : end ? `Until ${monthName(end)}` : 'Every month';
+    return `<div class="ex-row"><span>${range}</span><span>${money(st.value)}</span></div>`;
+  }).join('');
+}
+
 function openForm(col, item) {
   const def = FORMS[col];
   const editing = !!(item && (item.id || col === 'budget' && item.category && S().budgets[item.category] != null));
   const v = { ...(item || {}) };
-  for (const f of def.fields) if (v[f.k] == null && f.def != null) v[f.k] = typeof f.def === 'function' ? f.def() : f.def;
 
+  // Recurring amounts: show the amount for the month being viewed, and ask when a change starts.
+  const field = TIMELINE[col];
+  const original = editing && field ? Calc.valueAt(item, field, ui.month) : null;
+  if (editing && field) v[field] = original;
+  const fields = [...def.fields];
+  if (field) {
+    const amountField = def.fields.find(f => f.k === field);
+    const relevant = d => isRecurring(col, d) && (!amountField.show || amountField.show(d));
+    const next = Calc.addMonths(ui.month, 1);
+    fields.push({ k: 'from', label: { loans: 'EMI counted from month', savings: 'Monthly amount counted from' }[col] || 'Counts from month', type: 'month', def: editing ? '' : ui.month, show: relevant,
+      hint: editing ? 'Leave empty to count it in every month.' : 'It is not counted in months before this.' });
+    // Placed right under the amount so the choice is next to the number being changed.
+    if (editing) fields.splice(fields.indexOf(amountField) + 1, 0, { k: 'applyFrom', label: 'New amount applies from', type: 'select', def: next,
+      options: [[next, `${monthName(next)} onwards`], [ui.month, `${monthName(ui.month)} onwards`], ['all', 'All months (fix a mistake)']],
+      hint: `Months before keep ${money(original)}. Pick “All months” only to correct a wrong amount.`,
+      show: d => relevant(d) && Math.round(Number(d[field]) || 0) !== Math.round(original) });
+  }
+  const fdef = { ...def, fields };
+  for (const f of fields) if (v[f.k] == null && f.def != null) v[f.k] = typeof f.def === 'function' ? f.def() : f.def;
+
+  const showTimeline = editing && field && isRecurring(col, item) && (item.history?.length || item.from || item.until);
   const form = $('#modalForm');
   form.innerHTML = `<h2>${editing ? 'Edit' : 'Add'} ${esc(def.title.toLowerCase())}
       <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
-    ${def.fields.map(f => fieldHTML(f, v)).join('')}
+    ${showTimeline ? `<div class="ex-group"><div class="ex-head"><span>Amount over time</span></div>${timelineRows(item, field)}
+      ${item.until ? `<button type="button" class="btn small" data-resume style="margin-top:8px">Start counting it again</button>` : ''}</div>` : ''}
+    ${editing && field && isRecurring(col, item) ? `<p class="small muted mt0">Showing the amount for ${monthName(ui.month)}.</p>` : ''}
+    ${fields.map(f => fieldHTML(f, v)).join('')}
     ${col === 'ious' && editing && Calc.iouLeft(item) > 0
       ? `<button type="button" class="btn block" data-settle style="margin-bottom:8px">✓ Mark fully ${item.direction === 'lent' ? 'received back' : 'returned'}</button>` : ''}
     <div class="modal-actions">
       ${editing ? '<button type="button" class="btn danger" data-delete>Delete</button>' : ''}
       <button type="submit" class="btn primary">Save</button>
     </div>`;
+  const done = msg => { $('#modal').close(); render(); toast(msg); };
   const settle = form.querySelector('[data-settle]');
   if (settle) settle.onclick = async () => {
     await Store.upsert('ious', { ...item, repaid: Number(item.amount), settledOn: todayISO() });
-    $('#modal').close();
-    render();
-    toast('Settled 🎉');
+    done('Settled 🎉');
   };
-  applyShow(form, def);
-  form.oninput = form.onchange = () => applyShow(form, def);
+  const resume = form.querySelector('[data-resume]');
+  if (resume) resume.onclick = async () => {
+    await Store.upsert(col, { ...item, until: '' });
+    done('Counting it again');
+  };
+  applyShow(form, fdef);
+  form.oninput = form.onchange = () => applyShow(form, fdef);
   form.querySelector('[data-close]').onclick = () => $('#modal').close();
 
   const del = form.querySelector('[data-delete]');
   if (del) del.onclick = async () => {
+    if (STOPPABLE.includes(col) && isRecurring(col, item)) {
+      // Offer to stop it instead, so past months keep their numbers.
+      const box = form.querySelector('.modal-actions');
+      box.classList.add('stacked');
+      box.innerHTML = `<p class="small muted" style="margin:0">Keep it in past months, or remove it everywhere?</p>
+        <button type="button" class="btn primary" data-stop>Stop after ${monthName(ui.month)} (past months keep it)</button>
+        <button type="button" class="btn danger" data-remove>Delete from all months</button>
+        <button type="button" class="btn" data-cancel>Cancel</button>`;
+      box.querySelector('[data-stop]').onclick = async () => {
+        await Store.upsert(col, { ...item, until: ui.month });
+        done(`Stopped after ${monthName(ui.month)}`);
+      };
+      box.querySelector('[data-remove]').onclick = async () => {
+        if (!confirm('Remove it from every month, including past months?')) return;
+        await Store.remove(col, item.id);
+        done('Deleted');
+      };
+      box.querySelector('[data-cancel]').onclick = () => openForm(col, item);
+      return;
+    }
     if (!confirm('Delete this ' + def.title.toLowerCase() + '?')) return;
     if (col === 'budget') { delete S().budgets[item.category]; await Store.persist(); }
     else await Store.remove(col, item.id);
-    $('#modal').close();
-    render();
-    toast('Deleted');
+    done('Deleted');
   };
 
   form.onsubmit = async e => {
     e.preventDefault();
-    const data = readForm(form, def);
+    const data = readForm(form, fdef);
     let ok = true;
-    for (const f of def.fields) {
+    for (const f of fields) {
       const el = form.elements[f.k];
       const visible = !f.show || f.show(data);
       const bad = !!f.req && visible && (data[f.k] === '' || (f.type === 'money' && !(data[f.k] > 0) && col !== 'budget'));
@@ -306,6 +369,21 @@ function openForm(col, item) {
       return;
     }
 
+    if (field) {
+      const apply = data.applyFrom;
+      delete data.applyFrom;
+      if (editing) {
+        const nv = Number(data[field]) || 0;
+        const changed = Math.round(nv) !== Math.round(original);
+        if (!changed) data[field] = item[field];               // keep stored amount + history as they are
+        else if (apply === 'all') data.history = [];          // one amount for every month
+        else if (apply) {                                      // dated change: earlier months keep their amount
+          data[field] = item[field];
+          data.history = [...(item.history || []).filter(h => h.from < apply), { from: apply, value: nv }];
+        }
+      }
+    }
+
     if (col === 'budget') {
       if (item && item.category && item.category !== data.category) delete S().budgets[item.category];
       if (data.limit > 0) S().budgets[data.category] = data.limit; else delete S().budgets[data.category];
@@ -313,9 +391,7 @@ function openForm(col, item) {
     } else {
       await Store.upsert(col, { ...item, ...data });
     }
-    $('#modal').close();
-    render();
-    toast('Saved');
+    done('Saved');
   };
 
   $('#modal').showModal();
@@ -362,9 +438,10 @@ function reminders() {
     const dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const until = day => day >= d ? day - d : dim - d + day;
     const dues = [
-      ...s.expenses.filter(e => e.dueDay).map(e => ({ name: e.name, day: +e.dueDay, amt: e.amount, ic: icon(CATEGORIES, e.category) })),
+      ...s.expenses.filter(e => e.dueDay && Calc.at(e, 'amount', Calc.monthKey()) > 0)
+        .map(e => ({ name: e.name, day: +e.dueDay, amt: Calc.at(e, 'amount', Calc.monthKey()), ic: icon(CATEGORIES, e.category) })),
       ...s.loans.filter(l => l.emiDay && Number(l.outstanding) > 0 && !(l.paidMonths || []).some(p => p.month === Calc.monthKey()))
-        .map(l => ({ name: l.name + ' EMI', day: +l.emiDay, amt: l.emi, ic: '💳' }))
+        .map(l => ({ name: l.name + ' EMI', day: +l.emiDay, amt: Calc.emiNow(l), ic: '💳' }))
     ].filter(x => until(x.day) <= 3).sort((a, b) => until(a.day) - until(b.day));
     for (const x of dues) {
       const u = until(x.day);
@@ -397,7 +474,7 @@ function alerts(m) {
   }
   if (m.income > 0 && m.emi / m.income > 0.4) out.push(['warn', '📉', `EMIs take <b>${pct(m.emi / m.income)}</b> of income. Above 40% is considered risky.`]);
   for (const l of s.loans) {
-    if (Number(l.outstanding) > 0 && !Calc.payoff(l.outstanding, l.rate, l.emi))
+    if (Number(l.outstanding) > 0 && !Calc.payoff(l.outstanding, l.rate, Calc.emiNow(l)))
       out.push(['bad', '⛔', `<b>${esc(l.name)}</b>: EMI doesn't cover the monthly interest — this loan will never close.`]);
   }
   const hasData = s.incomes.length + s.loans.length + s.expenses.length + s.savings.length + s.spends.length + (s.ious || []).length > 0;
@@ -568,24 +645,43 @@ function spendRow(x) {
     <span class="amt">${money(x.amount)}</span></button>`;
 }
 
+// Extra line for a recurring item: an upcoming change, or why it is not counted this month.
+function recurringNote(item, field) {
+  if (item.from && ui.month < item.from) return 'starts ' + monthName(item.from);
+  if (item.until && ui.month > item.until) return 'stopped after ' + monthName(item.until);
+  const nc = Calc.nextChange(item, ui.month);
+  const bits = [];
+  if (nc) bits.push(`${money(nc.value)} from ${monthName(nc.from)}`);
+  if (item.until) bits.push('until ' + monthName(item.until));
+  return bits.join(' · ');
+}
+
 function viewIncome() {
   const s = S();
-  const regular = s.incomes.filter(i => i.kind !== 'onetime').sort((a, b) => b.amount - a.amount);
+  const amt = i => Calc.valueAt(i, 'amount', ui.month);
+  const regularAll = s.incomes.filter(i => i.kind !== 'onetime');
+  const regular = regularAll.filter(i => Calc.activeIn(i, ui.month)).sort((a, b) => amt(b) - amt(a));
+  const notNow = regularAll.filter(i => !Calc.activeIn(i, ui.month));
   const thisMonth = s.incomes.filter(i => i.kind === 'onetime' && i.month === ui.month);
   const other = s.incomes.filter(i => i.kind === 'onetime' && i.month !== ui.month).sort((a, b) => b.month.localeCompare(a.month));
-  const row = i => `<button class="row" data-act="edit" data-col="incomes" data-id="${i.id}">
+  const row = i => {
+    const note = i.kind === 'onetime' ? '' : recurringNote(i, 'amount');
+    const off = i.kind !== 'onetime' && !Calc.activeIn(i, ui.month);
+    return `<button class="row ${off ? 'dim' : ''}" data-act="edit" data-col="incomes" data-id="${i.id}">
       <span class="ic">${i.kind === 'onetime' ? '🎉' : '💼'}</span>
-      <span class="main"><div class="t">${esc(i.name)}</div><div class="d">${i.kind === 'onetime' ? 'One-time · ' + monthName(i.month) : 'Every month'}</div></span>
-      <span class="amt">${money(i.amount)}</span></button>`;
+      <span class="main"><div class="t">${esc(i.name)}</div><div class="d">${i.kind === 'onetime' ? 'One-time · ' + monthName(i.month) : 'Every month'}${note ? ' · ' + esc(note) : ''}</div></span>
+      <span class="amt">${money(i.kind === 'onetime' ? i.amount : amt(i))}</span></button>`;
+  };
   const total = Calc.monthIncome(s, ui.month);
   if (!s.incomes.length) return emptyBox('💼', 'Add your salary or any other regular income. One-time income (bonus, gift, refund) can be added for a single month.', '+ Add income', 'incomes');
   return `
     <div class="stats">
       <div class="stat"><div class="k">Income in ${monthName(ui.month)}</div><div class="v good">${money(total)}</div></div>
-      <div class="stat"><div class="k">Regular / month</div><div class="v">${money(Calc.sum(regular, i => i.amount))}</div></div>
+      <div class="stat"><div class="k">Regular in ${monthName(ui.month)}</div><div class="v">${money(Calc.sum(regular, amt))}</div></div>
     </div>
     <div class="section-title"><h2>Regular</h2><span>${regular.length}</span></div>
-    ${regular.length ? `<div class="list">${regular.map(row).join('')}</div>` : '<p class="muted small">No regular income yet.</p>'}
+    ${regular.length ? `<div class="list">${regular.map(row).join('')}</div>` : '<p class="muted small">No regular income in this month.</p>'}
+    ${notNow.length ? `<div class="section-title"><h2 style="font-size:15px">Not counted in ${monthName(ui.month)}</h2></div><div class="list">${notNow.map(row).join('')}</div>` : ''}
     <div class="section-title"><h2>One-time in ${monthName(ui.month)}</h2><span>${money(Calc.sum(thisMonth, i => i.amount))}</span></div>
     ${thisMonth.length ? `<div class="list">${thisMonth.map(row).join('')}</div>` : '<p class="muted small">Bonus, incentive, gift or refund for this month? Add it with + and choose “One-time”.</p>'}
     ${other.length ? `<div class="section-title"><h2>Other months</h2></div><div class="list">${other.map(row).join('')}</div>` : ''}
@@ -610,13 +706,20 @@ function viewExpenses() {
     .map(([k, l]) => `<button class="${sub === k ? 'on' : ''}" data-act="seg" data-key="expenses" data-val="${k}">${l}</button>`).join('')}</div>`;
   let body = '';
   if (sub === 'fixed') {
-    const list = [...s.expenses].sort((a, b) => b.amount - a.amount);
-    body = list.length ? `
-      <div class="section-title"><h2>Fixed every month</h2><span>${money(Calc.sum(list, e => e.amount))}</span></div>
-      <div class="list">${list.map(e => `<button class="row" data-act="edit" data-col="expenses" data-id="${e.id}">
+    const amt = e => Calc.valueAt(e, 'amount', ui.month);
+    const list = s.expenses.filter(e => Calc.activeIn(e, ui.month)).sort((a, b) => amt(b) - amt(a));
+    const notNow = s.expenses.filter(e => !Calc.activeIn(e, ui.month));
+    const row = e => {
+      const note = recurringNote(e, 'amount');
+      return `<button class="row ${Calc.activeIn(e, ui.month) ? '' : 'dim'}" data-act="edit" data-col="expenses" data-id="${e.id}">
         <span class="ic">${icon(CATEGORIES, e.category)}</span>
-        <span class="main"><div class="t">${esc(e.name)}</div><div class="d">${esc(e.category)}${e.dueDay ? ' · due ' + ordinal(e.dueDay) : ''}</div></span>
-        <span class="amt">${money(e.amount)}</span></button>`).join('')}</div>`
+        <span class="main"><div class="t">${esc(e.name)}</div><div class="d">${esc(e.category)}${e.dueDay ? ' · due ' + ordinal(e.dueDay) : ''}${note ? ' · ' + esc(note) : ''}</div></span>
+        <span class="amt">${money(amt(e))}</span></button>`;
+    };
+    body = s.expenses.length ? `
+      <div class="section-title"><h2>Fixed in ${monthName(ui.month)}</h2><span>${money(Calc.sum(list, amt))}</span></div>
+      ${list.length ? `<div class="list">${list.map(row).join('')}</div>` : '<p class="muted small">No fixed expenses in this month.</p>'}
+      ${notNow.length ? `<div class="section-title"><h2 style="font-size:15px">Not counted in ${monthName(ui.month)}</h2></div><div class="list">${notNow.map(row).join('')}</div>` : ''}`
       : emptyBox('🏠', 'Add expenses that repeat every month: rent, maid, school fees, insurance, phone, subscriptions…', '+ Add fixed expense', 'expenses');
   } else if (sub === 'spends') {
     const list = s.spends.filter(x => (x.date || '').slice(0, 7) === ui.month)
@@ -642,7 +745,8 @@ function viewExpenses() {
 }
 
 function loanCard(l) {
-  const p = Calc.payoff(l.outstanding, l.rate, l.emi);
+  const p = Calc.payoff(l.outstanding, l.rate, Calc.emiNow(l));
+  const emiChange = Calc.nextChange(l, Calc.monthKey());
   const split = Calc.emiSplit(l);
   const paid = (l.paidMonths || []).find(x => x.month === ui.month);
   const closed = !(Number(l.outstanding) > 0);
@@ -655,13 +759,14 @@ function loanCard(l) {
     </div>
     <div class="loan-meta">
       <div><div class="k">Left</div><div class="v">${money(l.outstanding)}</div></div>
-      <div><div class="k">EMI</div><div class="v">${money(l.emi)}</div></div>
+      <div><div class="k">EMI</div><div class="v">${money(Calc.emiNow(l))}</div></div>
       <div><div class="k">Rate</div><div class="v">${Number(l.rate || 0)}%</div></div>
     </div>
     ${repaid != null ? `<div class="small muted">${pct(repaid)} repaid of ${money(l.principal)}</div>${meter(repaid)}` : ''}
     ${closed ? '<div class="alert info" style="margin-top:10px">🎉 Loan fully repaid!</div>'
       : p ? `<div class="small" style="margin-top:10px">Closes in <b>${duration(p.months)}</b> (${Calc.payoffDate(p.months).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })}) · <b>${money(p.interest)}</b> interest still to pay</div>`
         : `<div class="alert bad" style="margin-top:10px">⛔ EMI is less than the monthly interest (${money(split.interest)}). Increase the EMI.</div>`}
+    ${!closed && emiChange ? `<div class="small" style="margin-top:4px">📅 EMI changes to <b>${money(emiChange.value)}</b> from ${monthName(emiChange.from)}</div>` : ''}
     ${!closed ? `<div class="small muted" style="margin-top:4px">This EMI: ${money(split.interest)} interest + ${money(split.principal)} principal</div>` : ''}
     <div class="btn-row">
       ${paid ? `<button class="btn small" data-act="unpaid" data-id="${l.id}">✓ ${monthName(ui.month)} EMI paid · Undo</button>`
@@ -698,7 +803,7 @@ function viewWealth() {
     const invested = Calc.sum(s.savings, x => x.invested);
     const value = Calc.sum(s.savings, x => x.value || x.invested);
     const gain = value - invested;
-    const monthly = Calc.sum(s.savings, x => x.monthly);
+    const monthly = Calc.sum(s.savings, x => Calc.at(x, 'monthly', ui.month));
     const groups = groupByType(s.savings, x => x.value || x.invested, SAVING_TYPES);
     const list = [...s.savings].sort((a, b) => (b.value || b.invested) - (a.value || a.invested));
     return `${seg}
@@ -710,7 +815,9 @@ function viewWealth() {
       <div class="list">${list.map(x => {
         const v = x.value || x.invested, g = v - x.invested;
         const bits = [x.type];
-        if (x.monthly) bits.push(money(x.monthly) + '/mo');
+        const mo = Calc.at(x, 'monthly', ui.month), nc = Calc.nextChange(x, ui.month);
+        if (mo) bits.push(money(mo) + '/mo');
+        if (nc) bits.push(money(nc.value) + '/mo from ' + monthName(nc.from));
         if (x.rate) bits.push(x.rate + '%');
         if (x.maturity) bits.push('matures ' + dateLong(x.maturity));
         return `<button class="row" data-act="edit" data-col="savings" data-id="${x.id}">
@@ -882,11 +989,11 @@ async function exportJSON() {
 }
 function exportCSV() {
   const s = S(), rows = [['Section', 'Name', 'Type / Category', 'Amount', 'Monthly', 'Rate %', 'Date / Month', 'Note']];
-  s.incomes.forEach(i => rows.push(['Income', i.name, i.kind, i.amount, i.kind === 'onetime' ? '' : i.amount, '', i.month || '', '']));
-  s.expenses.forEach(x => rows.push(['Fixed expense', x.name, x.category, x.amount, x.amount, '', x.dueDay ? 'day ' + x.dueDay : '', '']));
+  s.incomes.forEach(i => rows.push(['Income', i.name, i.kind, i.kind === 'onetime' ? i.amount : Calc.valueAt(i, 'amount', Calc.monthKey()), i.kind === 'onetime' ? '' : Calc.valueAt(i, 'amount', Calc.monthKey()), '', i.month || '', '']));
+  s.expenses.forEach(x => rows.push(['Fixed expense', x.name, x.category, Calc.valueAt(x, 'amount', Calc.monthKey()), Calc.valueAt(x, 'amount', Calc.monthKey()), '', x.dueDay ? 'day ' + x.dueDay : '', '']));
   s.spends.forEach(x => rows.push(['Spend', x.note || '', x.category, x.amount, '', '', x.date, x.note || '']));
-  s.loans.forEach(l => rows.push(['Loan', l.name, l.type, l.outstanding, l.emi, l.rate, '', l.principal ? 'original ' + l.principal : '']));
-  s.savings.forEach(x => rows.push(['Saving', x.name, x.type, x.value || x.invested, x.monthly || '', x.rate || '', x.maturity || '', 'invested ' + x.invested]));
+  s.loans.forEach(l => rows.push(['Loan', l.name, l.type, l.outstanding, Calc.emiNow(l), l.rate, '', l.principal ? 'original ' + l.principal : '']));
+  s.savings.forEach(x => rows.push(['Saving', x.name, x.type, x.value || x.invested, Calc.valueAt(x, 'monthly', Calc.monthKey()) || '', x.rate || '', x.maturity || '', 'invested ' + x.invested]));
   s.assets.forEach(a => rows.push(['Asset', a.name, a.type, a.value, '', '', '', a.note || '']));
   (s.ious || []).forEach(x => rows.push([x.direction === 'borrowed' ? 'Borrowed from' : 'Lent to', x.person, 'left ' + Calc.iouLeft(x), x.amount, '', '', x.date + (x.dueDate ? ' → ' + x.dueDate : ''), x.note || '']));
   const csv = rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');

@@ -19,16 +19,45 @@ const Calc = {
     return Number(loan.outstanding) > 0 || (loan.paidMonths || []).some(p => p.month === month);
   },
 
+  // ---- Recurring amounts that can change over time ----
+  // A recurring item (regular income, fixed expense, SIP/RD monthly, loan EMI) has:
+  //   item[field]  the original amount
+  //   history      [{from: 'YYYY-MM', value}] dated changes, oldest first
+  //   from / until optional first / last month it counts in
+  // So rent can be 20k up to Nov and 25k from Dec, and Nov still shows 20k.
+  valueAt(item, field, month) {
+    let v = Number(item[field]) || 0;
+    for (const h of item.history || []) if (h.from <= month) v = Number(h.value) || 0;
+    return v;
+  },
+
+  activeIn(item, month) {
+    return !(item.from && month < item.from) && !(item.until && month > item.until);
+  },
+
+  at(item, field, month) {
+    return this.activeIn(item, month) ? this.valueAt(item, field, month) : 0;
+  },
+
+  // The next dated change after `month`, if any: {from, value}.
+  nextChange(item, month) {
+    return (item.history || []).find(h => h.from > month) || null;
+  },
+
+  emiNow(loan) {
+    return this.valueAt(loan, 'emi', this.monthKey());
+  },
+
   monthIncome(s, month) {
-    return this.sum(s.incomes.filter(i => i.kind === 'onetime' ? i.month === month : true), i => i.amount);
+    return this.sum(s.incomes, i => i.kind === 'onetime' ? (i.month === month ? i.amount : 0) : this.at(i, 'amount', month));
   },
 
   // One month on its own, without anything carried in from earlier months.
   monthBase(s, month) {
     const income = this.monthIncome(s, month);
-    const emi = this.sum(s.loans.filter(l => this.loanActive(l, month)), l => l.emi);
-    const fixed = this.sum(s.expenses, e => e.amount);
-    const saving = this.sum(s.savings, x => x.monthly);
+    const emi = this.sum(s.loans.filter(l => this.loanActive(l, month)), l => this.at(l, 'emi', month));
+    const fixed = this.sum(s.expenses, e => this.at(e, 'amount', month));
+    const saving = this.sum(s.savings, x => this.at(x, 'monthly', month));
     const monthSpends = s.spends.filter(x => (x.date || '').slice(0, 7) === month);
     const spent = this.sum(monthSpends, x => x.amount);
     return { income, emi, fixed, saving, committed: emi + fixed + saving, monthSpends, spent };
@@ -73,7 +102,10 @@ const Calc = {
   // Spending per category this month (fixed + day-to-day).
   categorySpend(s, month) {
     const out = {};
-    for (const e of s.expenses) out[e.category] = (out[e.category] || 0) + Number(e.amount || 0);
+    for (const e of s.expenses) {
+      const v = this.at(e, 'amount', month);
+      if (v) out[e.category] = (out[e.category] || 0) + v;
+    }
     for (const x of s.spends) {
       if ((x.date || '').slice(0, 7) === month) out[x.category] = (out[x.category] || 0) + Number(x.amount || 0);
     }
@@ -104,8 +136,9 @@ const Calc = {
 
   // What a one-off prepayment saves (EMI kept the same, tenure shrinks).
   prepayEffect(loan, amount) {
-    const before = this.payoff(loan.outstanding, loan.rate, loan.emi);
-    const after = this.payoff(Math.max(0, loan.outstanding - amount), loan.rate, loan.emi);
+    const emi = this.emiNow(loan);
+    const before = this.payoff(loan.outstanding, loan.rate, emi);
+    const after = this.payoff(Math.max(0, loan.outstanding - amount), loan.rate, emi);
     if (!before || !after) return null;
     return {
       monthsSaved: before.months - after.months,
@@ -117,7 +150,7 @@ const Calc = {
   // Split of one EMI into interest and principal at the current balance.
   emiSplit(loan) {
     const interest = Number(loan.outstanding) * Number(loan.rate) / 1200;
-    const principal = Math.min(Number(loan.outstanding), Math.max(0, Number(loan.emi) - interest));
+    const principal = Math.min(Number(loan.outstanding), Math.max(0, this.emiNow(loan) - interest));
     return { interest, principal };
   },
 
@@ -146,13 +179,13 @@ const Calc = {
     const invested = this.sum(s.savings, x => x.invested);
     const assets = this.sum(s.assets, a => a.value);
     const income = this.monthIncome(s, month);
-    const emi = this.sum(s.loans.filter(l => Number(l.outstanding) > 0), l => l.emi);
+    const emi = this.sum(s.loans.filter(l => Number(l.outstanding) > 0), l => this.at(l, 'emi', month));
     let debtFreeMonths = 0, stuck = false;
     for (const l of s.loans) {
-      const p = this.payoff(l.outstanding, l.rate, l.emi);
+      const p = this.payoff(l.outstanding, l.rate, this.emiNow(l));
       if (!p) stuck = true; else debtFreeMonths = Math.max(debtFreeMonths, p.months);
     }
-    const remainingInterest = this.sum(s.loans, l => (this.payoff(l.outstanding, l.rate, l.emi) || {}).interest || 0);
+    const remainingInterest = this.sum(s.loans, l => (this.payoff(l.outstanding, l.rate, this.emiNow(l)) || {}).interest || 0);
     const { owe, owed } = this.iouTotals(s);
     return {
       debt, savings, invested, assets, emi, income, owe, owed,
