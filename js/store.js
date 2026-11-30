@@ -21,7 +21,8 @@ const LocalBackend = {
 function emptyState() {
   return {
     version: 1,
-    settings: { currency: 'INR', pinHash: null, name: '' },
+    // carryOver: roll unspent money into next month. carryStart: first month it counts from.
+    settings: { currency: 'INR', pinHash: null, name: '', carryOver: true, carryStart: null, carryOverrides: {} },
     incomes: [],   // {id, name, amount, kind: 'regular'|'onetime', month: 'YYYY-MM'}
     expenses: [],  // fixed monthly: {id, name, amount, category, dueDay}
     spends: [],    // day-to-day: {id, date, amount, category, note}
@@ -42,7 +43,18 @@ const Store = {
     // Merge with defaults so older backups gain any newly added fields.
     this.state = Object.assign(emptyState(), data || {});
     this.state.settings = Object.assign(emptyState().settings, this.state.settings);
+    await this.ensureDefaults();
     return this.state;
+  },
+
+  // Carry-over counts from the month the app (or this feature) was first used,
+  // so money from months before tracking started is never invented.
+  async ensureDefaults() {
+    if (!this.state.settings.carryStart) {
+      const d = new Date();
+      this.state.settings.carryStart = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+      await this.persist();
+    }
   },
 
   async persist() {
@@ -76,6 +88,7 @@ const Store = {
   async replaceAll(data) {
     this.state = Object.assign(emptyState(), data);
     this.state.settings = Object.assign(emptyState().settings, data.settings || {});
+    await this.ensureDefaults();
     await this.persist();
   },
 
@@ -83,6 +96,7 @@ const Store = {
     const settings = { ...this.state.settings, pinHash: null };
     this.state = emptyState();
     this.state.settings.currency = settings.currency;
+    await this.ensureDefaults();
     await this.persist();
   }
 };

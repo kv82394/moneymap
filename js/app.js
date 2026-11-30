@@ -340,6 +340,9 @@ function heroCard(m) {
     <div class="sub">${m.left < 0 ? 'You have overspent by ' + money(-m.left) : 'of ' + money(m.freeToSpend) + ' free after EMIs, fixed expenses & savings'}</div>
     <div class="calc">
       <span>Income</span><span class="v">${money(m.income)}</span>
+      ${m.carry.from ? `<button type="button" class="carry-row" data-act="carry">
+          <span>${m.carry.amount < 0 ? '− Overspent in' : '+ Left over from'} ${monthName(m.carry.from)} <span class="carry-edit">${m.carry.edited ? 'edited ✎' : '✎'}</span></span>
+          <span class="v">${money(Math.abs(m.carry.amount))}</span></button>` : ''}
       <span>− Loan EMIs</span><span class="v">${money(m.emi)}</span>
       <span>− Fixed expenses</span><span class="v">${money(m.fixed)}</span>
       <span>− RD / SIP / savings</span><span class="v">${money(m.saving)}</span>
@@ -478,6 +481,49 @@ function openExplain(what) {
   form.oninput = form.onchange = null;
   form.onsubmit = e => e.preventDefault();
   form.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $('#modal').close());
+  $('#modal').showModal();
+}
+
+/* ---------- money carried over from last month ---------- */
+function openCarryForm() {
+  const s = S(), month = ui.month;
+  const carry = Calc.carryIn(s, month);
+  // What the app calculates when there is no manual figure for this month.
+  const calc = (() => {
+    const saved = s.settings.carryOverrides[month];
+    delete s.settings.carryOverrides[month];
+    const v = Calc.carryIn(s, month).amount;
+    if (saved != null) s.settings.carryOverrides[month] = saved;
+    return v;
+  })();
+  const form = $('#modalForm');
+  form.innerHTML = `<h2>Carried from ${monthName(carry.from, true)} <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
+    <p class="small muted mt0">Money you did not spend in ${monthName(carry.from)} is added to ${monthName(month)}. If you overspent, the extra is taken from ${monthName(month)}.</p>
+    <div class="ex-group"><div class="ex-row"><span>Calculated by the app</span><span>${signed(calc)}</span></div>
+      ${carry.edited ? `<div class="ex-row"><span>Your figure</span><span>${signed(carry.amount)}</span></div>` : ''}</div>
+    <label class="f"><span>Amount to carry into ${monthName(month)}</span>
+      <input name="carry" type="text" inputmode="decimal" value="${Math.round(carry.amount)}" autocomplete="off">
+      <small>Change this if your real leftover is different (for example, some spends were never logged). Use a minus sign for an overspend.</small></label>
+    <div class="modal-actions">
+      ${carry.edited ? '<button type="button" class="btn" data-reset>Use calculated</button>' : ''}
+      <button type="submit" class="btn primary">Save</button>
+    </div>`;
+  form.oninput = form.onchange = null;
+  form.querySelector('[data-close]').onclick = () => $('#modal').close();
+  const reset = form.querySelector('[data-reset]');
+  if (reset) reset.onclick = async () => {
+    delete s.settings.carryOverrides[month];
+    await Store.persist(); $('#modal').close(); render(); toast('Using the calculated amount');
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const raw = form.elements.carry.value.trim();
+    if (raw === '' || isNaN(num(raw))) { form.elements.carry.classList.add('invalid'); return; }
+    const v = num(raw);
+    if (Math.round(v) === Math.round(calc)) delete s.settings.carryOverrides[month];
+    else s.settings.carryOverrides[month] = v;
+    await Store.persist(); $('#modal').close(); render(); toast('Saved');
+  };
   $('#modal').showModal();
 }
 
@@ -798,6 +844,7 @@ document.addEventListener('click', async e => {
     case 'iou': openForm('ious', { direction: el.dataset.dir }); break;
     case 'toggleSettled': ui.showSettled = !ui.showSettled; render(); break;
     case 'explain': openExplain(el.dataset.what); break;
+    case 'carry': openCarryForm(); break;
   }
 });
 
@@ -881,6 +928,13 @@ function openSettings() {
       `<option value="${c}" ${c === s.settings.currency ? 'selected' : ''}>${c} — ${n}</option>`).join('')}</select></label>
 
     <div class="card" style="box-shadow:none;background:var(--card-2)">
+      <h3>Monthly leftover</h3>
+      <label class="switch-row"><span><b>Carry unspent money to next month</b><br>
+        <span class="small muted">Money left at month end is added to the next month. Overspending is taken from it.</span></span>
+        <input type="checkbox" id="setCarry" ${s.settings.carryOver !== false ? 'checked' : ''}></label>
+    </div>
+
+    <div class="card" style="box-shadow:none;background:var(--card-2)">
       <h3>App lock</h3>
       <p class="small muted mt0">${s.settings.pinHash ? 'A 4-digit PIN is required to open the app.' : 'Protect the app with a 4-digit PIN.'}</p>
       <div class="btn-row">
@@ -912,6 +966,11 @@ function openSettings() {
   form.oninput = form.onchange = null;
   form.querySelector('[data-close]').onclick = () => $('#modal').close();
   form.querySelector('#setCurrency').onchange = async e => { s.settings.currency = e.target.value; await Store.persist(); render(); toast('Currency set to ' + e.target.value); };
+  form.querySelector('#setCarry').onchange = async e => {
+    s.settings.carryOver = e.target.checked;
+    await Store.persist(); render();
+    toast(e.target.checked ? 'Leftover will carry to next month' : 'Each month starts fresh');
+  };
   form.querySelector('#setPin').onclick = openPinForm;
   const rm = form.querySelector('#removePin');
   if (rm) rm.onclick = async () => { if (!confirm('Remove the app PIN?')) return; s.settings.pinHash = null; await Store.persist(); openSettings(); toast('PIN removed'); };
