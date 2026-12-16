@@ -355,7 +355,7 @@ function openForm(col, item) {
     for (const f of fields) {
       const el = form.elements[f.k];
       const visible = !f.show || f.show(data);
-      const bad = !!f.req && visible && (data[f.k] === '' || (f.type === 'money' && !(data[f.k] > 0) && col !== 'budget'));
+      const bad = !!f.req && visible && (data[f.k] === '' || (f.type === 'money' && !(data[f.k] > 0) && col !== 'budget' && !(col === 'savings' && editing))); // a saving can be emptied to 0
       el.classList.toggle('invalid', bad);
       if (bad) ok = false;
       if (!visible) data[f.k] = '';
@@ -389,6 +389,12 @@ function openForm(col, item) {
       if (data.limit > 0) S().budgets[data.category] = data.limit; else delete S().budgets[data.category];
       await Store.persist();
     } else {
+      if (col === 'savings') {
+        // Keep the history complete when the invested amount is set by hand.
+        const diff = round2((Number(data.invested) || 0) - (editing ? Number(item.invested) || 0 : 0));
+        if (diff) data.log = [...((item && item.log) || []), { type: editing ? 'edit' : 'add', amount: diff,
+          reason: editing ? 'Invested amount edited' : 'Opening amount', date: todayISO() }];
+      }
       await Store.upsert(col, { ...item, ...data });
     }
     done('Saved');
@@ -818,6 +824,128 @@ function instalmentsSection() {
     }).join('')}</div>`;
 }
 
+/* ---------- savings: add / take out money, with history ---------- */
+const round2 = n => Math.round(n * 100) / 100;
+const savBalance = x => Number(x.value) || Number(x.invested) || 0;
+
+// Everything that moved money in or out of a saving, newest first.
+// Monthly instalments come from paidMonths, the rest from x.log.
+function savingHistory(x) {
+  const instalments = (x.paidMonths || []).map(p => ({
+    type: 'add', amount: p.amount, date: p.date || p.month + '-01', reason: 'Instalment for ' + monthName(p.month)
+  }));
+  return [...(x.log || []).map((e, i) => ({ ...e, order: i + 1 })), ...instalments]
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.order || 0) - (a.order || 0));
+}
+
+function historyRow(e) {
+  const out = e.type === 'remove' || e.type === 'edit' && e.amount < 0;
+  return `<div class="hist-row">
+    <span class="hist-ic ${out ? 'bad' : 'good'}">${e.type === 'edit' ? '✎' : out ? '−' : '+'}</span>
+    <div class="hist-main"><div>${esc(e.reason)}</div><div class="small muted">${dateLong(e.date)}</div></div>
+    <div class="right"><b class="${out ? 'bad' : 'good'}">${out ? '−' : '+'}${money(Math.abs(e.amount))}</b>
+      ${e.id ? `<button type="button" class="hist-undo" data-undo="${e.id}">Undo</button>` : ''}</div></div>`;
+}
+
+function openSaving(id) {
+  const x = S().savings.find(v => v.id === id);
+  if (!x) return;
+  const hist = savingHistory(x);
+  const total = type => Calc.sum(hist.filter(e => e.type === type), e => e.amount);
+  const form = $('#modalForm');
+  form.innerHTML = `<h2><span class="hist-title">${icon(SAVING_TYPES, x.type)} ${esc(x.name)}</span>
+      <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
+    <div class="ex-group"><div class="small muted">Current balance</div>
+      <div class="sav-bal">${money(savBalance(x))}</div>
+      ${Number(x.value) > 0 ? `<div class="small muted">invested ${money(x.invested)}</div>` : ''}</div>
+    <div class="modal-actions">
+      <button type="button" class="btn primary" data-move="add">+ Add money</button>
+      <button type="button" class="btn danger" data-move="remove" ${savBalance(x) > 0 ? '' : 'disabled'}>− Take out</button>
+    </div>
+    <button type="button" class="btn block" data-edit style="margin:8px 0 16px">Edit details</button>
+    <div class="ex-head"><span>History</span>
+      ${hist.length ? `<span class="small muted">in ${money(total('add'))} · out ${money(total('remove'))}</span>` : ''}</div>
+    ${hist.length ? hist.map(historyRow).join('')
+      : '<p class="small muted">Nothing yet. Money you add or take out will be listed here with its reason.</p>'}`;
+  form.oninput = form.onchange = null;
+  form.onsubmit = e => e.preventDefault();
+  form.querySelector('[data-close]').onclick = () => $('#modal').close();
+  form.querySelector('[data-edit]').onclick = () => {
+    $('#modal').close();
+    openForm('savings', S().savings.find(v => v.id === id));
+  };
+  form.querySelectorAll('[data-move]').forEach(b => b.onclick = () => openSavingMove(id, b.dataset.move));
+  form.querySelectorAll('[data-undo]').forEach(b => b.onclick = () => undoSavingMove(id, b.dataset.undo));
+  form.scrollTop = 0;
+  if (!$('#modal').open) $('#modal').showModal();
+}
+
+function openSavingMove(id, type) {
+  const x = S().savings.find(v => v.id === id);
+  if (!x) return;
+  const out = type === 'remove';
+  const form = $('#modalForm');
+  form.innerHTML = `<h2>${out ? 'Take out money' : 'Add money'} <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
+    <p class="small muted mt0">${esc(x.name)} · balance ${money(savBalance(x))}</p>
+    <label class="f"><span>Amount</span><input name="amount" type="text" inputmode="decimal" autocomplete="off"></label>
+    <label class="f"><span>Reason</span><input name="reason" type="text" maxlength="80" autocomplete="off"
+      placeholder="${out ? 'Medical emergency, car repair…' : 'Bonus, extra saving…'}"></label>
+    <label class="f"><span>Date</span><input name="date" type="date" value="${todayISO()}"></label>
+    <p class="small bad" data-err style="min-height:18px;margin:0 0 8px"></p>
+    <div class="modal-actions">
+      <button type="button" class="btn" data-back>Back</button>
+      <button type="submit" class="btn primary">${out ? 'Take out' : 'Add'}</button>
+    </div>`;
+  form.oninput = form.onchange = null;
+  form.querySelector('[data-close]').onclick = () => $('#modal').close();
+  form.querySelector('[data-back]').onclick = () => openSaving(id);
+  let busy = false;
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (busy) return;
+    const sv = S().savings.find(v => v.id === id); // fresh copy: a cloud sync may have replaced the data
+    if (!sv) { $('#modal').close(); return; }
+    const { amount: aEl, reason: rEl, date: dEl } = form.elements;
+    const amount = round2(num(aEl.value)), reason = rEl.value.trim(), bal = savBalance(sv);
+    const tooMuch = out && amount > bal;
+    aEl.classList.toggle('invalid', !(amount > 0) || tooMuch);
+    rEl.classList.toggle('invalid', !reason);
+    dEl.classList.toggle('invalid', !dEl.value);
+    form.querySelector('[data-err]').textContent = !(amount > 0) ? 'Enter an amount.'
+      : tooMuch ? `Only ${money(bal)} is available.` : !reason ? 'Enter a reason.' : !dEl.value ? 'Pick a date.' : '';
+    if (!(amount > 0) || tooMuch || !reason || !dEl.value) return;
+    busy = true;
+    const inv = Number(sv.invested) || 0, val = Number(sv.value) || 0;
+    // Taking out part of a saving that has grown (or fallen) takes the same share of what was invested.
+    const dInv = out ? -(val > 0 ? round2(inv * amount / val) : amount) : amount;
+    const dVal = val > 0 ? (out ? -amount : amount) : 0;
+    sv.invested = round2(inv + dInv);
+    if (dVal) sv.value = round2(val + dVal);
+    sv.log = [...(sv.log || []), { id: Store.uid(), type, amount, reason, date: dEl.value, dInv, dVal }];
+    await Store.persist();
+    render();
+    openSaving(id);
+    toast(`${money(amount)} ${out ? 'taken out' : 'added'}`);
+  };
+  if (matchMedia('(pointer:fine)').matches) form.elements.amount.focus();
+}
+
+async function undoSavingMove(id, logId) {
+  const x = S().savings.find(v => v.id === id);
+  const e = x && (x.log || []).find(l => l.id === logId);
+  if (!e) return;
+  const inv = round2((Number(x.invested) || 0) - e.dInv), val = round2((Number(x.value) || 0) - e.dVal);
+  if (inv < 0 || val < 0) { toast('Can’t undo: that money was already taken out'); return; }
+  if (!confirm(`Undo this entry? ${money(e.amount)} will be ${e.type === 'remove' ? 'put back' : 'removed again'}.`)) return;
+  x.invested = inv;
+  if (e.dVal) x.value = val;
+  x.log = x.log.filter(l => l !== e);
+  await Store.persist();
+  render();
+  openSaving(id);
+  toast('Undone');
+}
+
 function viewWealth() {
   const s = S(), sub = ui.sub.wealth;
   const seg = `<div class="seg">${[['savings', 'Savings & investments'], ['assets', 'Assets']]
@@ -846,7 +974,7 @@ function viewWealth() {
         if (nc) bits.push(money(nc.value) + '/mo from ' + monthName(nc.from));
         if (x.rate) bits.push(x.rate + '%');
         if (x.maturity) bits.push('matures ' + dateLong(x.maturity));
-        return `<button class="row" data-act="edit" data-col="savings" data-id="${x.id}">
+        return `<button class="row" data-act="saving" data-id="${x.id}">
           <span class="ic">${icon(SAVING_TYPES, x.type)}</span>
           <span class="main"><div class="t">${esc(x.name)}</div><div class="d">${esc(bits.join(' · '))}</div></span>
           <span class="amt">${money(v)}${x.value && g ? `<small class="${g < 0 ? 'bad' : 'good'}">${g > 0 ? '+' : ''}${signed(g)}</small>` : ''}</span></button>`;
@@ -962,6 +1090,7 @@ document.addEventListener('click', async e => {
       await Store.persist(); render(); toast(`Balance reduced by ${money(principal)}`);
       break;
     }
+    case 'saving': openSaving(el.dataset.id); break;
     case 'savPaid': {
       const x = s.savings.find(v => v.id === el.dataset.id);
       if (!x || (x.paidMonths || []).some(p => p.month === ui.month)) break;
@@ -969,7 +1098,7 @@ document.addEventListener('click', async e => {
       const addValue = Number(x.value) > 0;
       x.invested = Math.round((Number(x.invested) || 0) + amount);
       if (addValue) x.value = Math.round(Number(x.value) + amount);
-      x.paidMonths = [...(x.paidMonths || []), { month: ui.month, amount, addValue }];
+      x.paidMonths = [...(x.paidMonths || []), { month: ui.month, amount, addValue, date: todayISO() }];
       await Store.persist(); render(); toast(`${money(amount)} added to ${x.name}`);
       break;
     }
@@ -977,6 +1106,7 @@ document.addEventListener('click', async e => {
       const x = s.savings.find(v => v.id === el.dataset.id);
       const p = x && (x.paidMonths || []).find(q => q.month === ui.month);
       if (!p) break;
+      if (savBalance(x) < p.amount) { toast('Can’t undo: that money was already taken out'); break; }
       x.invested = Math.max(0, Math.round(Number(x.invested) - p.amount));
       if (p.addValue && Number(x.value) > 0) x.value = Math.max(0, Math.round(Number(x.value) - p.amount));
       x.paidMonths = x.paidMonths.filter(q => q !== p);
@@ -1044,6 +1174,7 @@ function exportCSV() {
   s.spends.forEach(x => rows.push(['Spend', x.note || '', x.category, x.amount, '', '', x.date, x.note || '']));
   s.loans.forEach(l => rows.push(['Loan', l.name, l.type, l.outstanding, Calc.emiNow(l), l.rate, '', l.principal ? 'original ' + l.principal : '']));
   s.savings.forEach(x => rows.push(['Saving', x.name, x.type, x.value || x.invested, Calc.valueAt(x, 'monthly', Calc.monthKey()) || '', x.rate || '', x.maturity || '', 'invested ' + x.invested]));
+  s.savings.forEach(x => savingHistory(x).forEach(e => rows.push(['Saving history', x.name, e.type === 'remove' ? 'taken out' : e.type === 'edit' ? 'edited' : 'added', e.type === 'remove' ? -e.amount : e.amount, '', '', e.date, e.reason])));
   s.assets.forEach(a => rows.push(['Asset', a.name, a.type, a.value, '', '', '', a.note || '']));
   (s.ious || []).forEach(x => rows.push([x.direction === 'borrowed' ? 'Borrowed from' : 'Lent to', x.person, 'left ' + Calc.iouLeft(x), x.amount, '', '', x.date + (x.dueDate ? ' → ' + x.dueDate : ''), x.note || '']));
   const csv = rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');

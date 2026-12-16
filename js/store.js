@@ -28,6 +28,7 @@ function emptyState() {
     spends: [],    // day-to-day: {id, date, amount, category, note}
     loans: [],     // {id, name, type, outstanding, emi, rate, emiDay, paidMonths: []}
     savings: [],   // {id, name, type, invested, value, monthly, rate, maturity}
+                   //   log: [{id, type: 'add'|'remove'|'edit', amount, reason, date, dInv, dVal}] (dInv/dVal: change to invested/value, for undo)
     assets: [],    // {id, name, type, value, note}
     ious: [],      // friends & family, no interest: {id, direction: 'borrowed'|'lent', person, amount, repaid, date, dueDate, note}
     budgets: {}    // {category: monthlyLimit}
