@@ -409,7 +409,7 @@ function openForm(col, item) {
 function heroCard(m) {
   const s = S();
   const label = ui.month === Calc.monthKey() ? 'Left to spend this month' : 'Left to spend in ' + monthName(ui.month, true);
-  if (!m.income && !m.committed) {
+  if (!m.income && !m.committed && !m.withdrawn) {
     return `<div class="card hero"><div class="label">Welcome to MoneyMap 👋</div>
       <div class="big" style="font-size:24px">Add your income to start</div>
       <div class="sub">Then add EMIs, fixed expenses and RD/SIP. You will see what is actually left to spend every month.</div>
@@ -425,6 +425,9 @@ function heroCard(m) {
       ${m.carry.from ? `<button type="button" class="carry-row" data-act="carry">
           <span>${m.carry.amount < 0 ? '− Overspent in' : '+ Left over from'} ${monthName(m.carry.from)} <span class="carry-edit">${m.carry.edited ? 'edited ✎' : '✎'}</span></span>
           <span class="v">${money(Math.abs(m.carry.amount))}</span></button>` : ''}
+      ${m.withdrawn ? `<button type="button" class="carry-row" data-act="withdrawals">
+          <span>+ Taken from savings <span class="carry-edit">details</span></span>
+          <span class="v">${money(m.withdrawn)}</span></button>` : ''}
       <span>− Loan EMIs</span><span class="v">${money(m.emi)}</span>
       <span>− Fixed expenses</span><span class="v">${money(m.fixed)}</span>
       <span>− RD / SIP / savings</span><span class="v">${money(m.saving)}</span>
@@ -891,6 +894,7 @@ function openSavingMove(id, type) {
     <label class="f"><span>Reason</span><input name="reason" type="text" maxlength="80" autocomplete="off"
       placeholder="${out ? 'Medical emergency, car repair…' : 'Bonus, extra saving…'}"></label>
     <label class="f"><span>Date</span><input name="date" type="date" value="${todayISO()}"></label>
+    ${out ? '<p class="small muted">This is added to your money to spend in the month of the date above.</p>' : ''}
     <p class="small bad" data-err style="min-height:18px;margin:0 0 8px"></p>
     <div class="modal-actions">
       <button type="button" class="btn" data-back>Back</button>
@@ -928,6 +932,24 @@ function openSavingMove(id, type) {
     toast(`${money(amount)} ${out ? 'taken out' : 'added'}`);
   };
   if (matchMedia('(pointer:fine)').matches) form.elements.amount.focus();
+}
+
+// What was taken out of savings in the month being viewed (opened from Home).
+function openWithdrawals() {
+  const list = Calc.withdrawals(S(), ui.month);
+  const form = $('#modalForm');
+  form.innerHTML = `<h2>Taken from savings <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
+    <p class="small muted mt0">Added to your money to spend in ${monthName(ui.month)}. Tap one to open that saving.</p>
+    ${list.map(({ saving, entry }) => `<button type="button" class="hist-row hist-link" data-open="${saving.id}">
+      <span class="hist-ic">${icon(SAVING_TYPES, saving.type)}</span>
+      <span class="hist-main"><span>${esc(entry.reason)}</span><br><span class="small muted">${esc(saving.name)} · ${dateShort(entry.date)}</span></span>
+      <b>${money(entry.amount)}</b></button>`).join('')}
+    <div class="ex-total" style="margin-top:12px"><span>Total</span><b>${money(Calc.sum(list, w => w.entry.amount))}</b></div>`;
+  form.oninput = form.onchange = null;
+  form.onsubmit = e => e.preventDefault();
+  form.querySelector('[data-close]').onclick = () => $('#modal').close();
+  form.querySelectorAll('[data-open]').forEach(b => b.onclick = () => openSaving(b.dataset.open));
+  if (!$('#modal').open) $('#modal').showModal();
 }
 
 async function undoSavingMove(id, logId) {
@@ -1050,7 +1072,7 @@ function render() {
   if (ui.tab === 'home') strip.hidden = true;
   else {
     const m = Calc.monthSummary(S(), ui.month);
-    strip.hidden = !(m.income || m.committed);
+    strip.hidden = !(m.income || m.committed || m.withdrawn);
     strip.innerHTML = `<div><span>Left to spend in ${monthName(ui.month)}</span><b class="${m.left < 0 ? 'bad' : 'good'}">${signed(m.left)}</b></div>`;
   }
   $('#fab').hidden = ui.tab === 'summary';
@@ -1090,6 +1112,7 @@ document.addEventListener('click', async e => {
       await Store.persist(); render(); toast(`Balance reduced by ${money(principal)}`);
       break;
     }
+    case 'withdrawals': openWithdrawals(); break;
     case 'saving': openSaving(el.dataset.id); break;
     case 'savPaid': {
       const x = s.savings.find(v => v.id === el.dataset.id);

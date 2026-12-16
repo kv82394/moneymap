@@ -340,3 +340,4 @@ dialog h2 { margin: 0 0 14px; font-size: 19px; display: flex; justify-content: s
 .hist-ic { width: 28px; height: 28px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--card-2); font-weight: 700; }
 .hist-main { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .hist-undo { display: block; margin-left: auto; border: 0; background: none; color: var(--muted); font-size: 12px; text-decoration: underline; padding: 4px 0 4px 12px; }
+.hist-link { width: 100%; background: none; border-width: 0 0 1px; text-align: left; }

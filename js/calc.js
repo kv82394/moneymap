@@ -52,6 +52,14 @@ const Calc = {
     return this.sum(s.incomes, i => i.kind === 'onetime' ? (i.month === month ? i.amount : 0) : this.at(i, 'amount', month));
   },
 
+  // Money taken out of savings in a month, newest first: [{saving, entry}]. It becomes money to spend that month.
+  withdrawals(s, month) {
+    return s.savings.flatMap(x => (x.log || [])
+      .filter(e => e.type === 'remove' && (e.date || '').slice(0, 7) === month)
+      .map(entry => ({ saving: x, entry })))
+      .sort((a, b) => b.entry.date.localeCompare(a.entry.date));
+  },
+
   // One month on its own, without anything carried in from earlier months.
   monthBase(s, month) {
     const income = this.monthIncome(s, month);
@@ -60,7 +68,8 @@ const Calc = {
     const saving = this.sum(s.savings, x => this.at(x, 'monthly', month));
     const monthSpends = s.spends.filter(x => (x.date || '').slice(0, 7) === month);
     const spent = this.sum(monthSpends, x => x.amount);
-    return { income, emi, fixed, saving, committed: emi + fixed + saving, monthSpends, spent };
+    const withdrawn = this.sum(this.withdrawals(s, month), w => w.entry.amount);
+    return { income, withdrawn, emi, fixed, saving, committed: emi + fixed + saving, monthSpends, spent };
   },
 
   // Money left over at the end of earlier months, rolled into `month`.
@@ -75,7 +84,7 @@ const Calc = {
     let carry = 0;
     for (let m = st.carryStart; m < month; m = this.addMonths(m, 1)) {
       const b = this.monthBase(s, m), next = this.addMonths(m, 1);
-      const left = b.income + carry - b.committed - b.spent;
+      const left = b.income + b.withdrawn + carry - b.committed - b.spent;
       carry = overrides[next] != null ? Number(overrides[next]) : left;
     }
     return { amount: carry, from: this.addMonths(month, -1), edited: overrides[month] != null };
@@ -83,9 +92,9 @@ const Calc = {
 
   // Everything for the "Free to spend" banner and the dashboard.
   monthSummary(s, month) {
-    const { income, emi, fixed, saving, committed, monthSpends, spent } = this.monthBase(s, month);
+    const { income, withdrawn, emi, fixed, saving, committed, monthSpends, spent } = this.monthBase(s, month);
     const carry = this.carryIn(s, month);
-    const freeToSpend = income + carry.amount - committed;
+    const freeToSpend = income + withdrawn + carry.amount - committed;
     const left = freeToSpend - spent;
 
     // Daily allowance for the rest of the current month.
@@ -96,7 +105,7 @@ const Calc = {
       daysLeft = last - now.getDate() + 1;
       perDay = left > 0 ? left / daysLeft : 0;
     }
-    return { income, emi, fixed, saving, committed, carry, freeToSpend, spent, left, daysLeft, perDay, monthSpends };
+    return { income, withdrawn, emi, fixed, saving, committed, carry, freeToSpend, spent, left, daysLeft, perDay, monthSpends };
   },
 
   // Spending per category this month (fixed + day-to-day).
