@@ -1,5 +1,5 @@
 // Bump VERSION whenever you deploy changes so phones pick up the new files.
-const VERSION = 'moneymap-v10';
+const VERSION = 'moneymap-v11';
 const FILES = [
   './', './index.html', './styles.css', './js/store.js', './js/calc.js', './js/firebase-config.js', './js/cloud.js', './js/app.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
@@ -7,7 +7,7 @@ const FILES = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -33,7 +33,8 @@ self.addEventListener('fetch', e => {
   }
   if (url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    // no-cache: check with the server every time, so old and new files never mix after an update.
+    fetch(e.request, { cache: 'no-cache' })
       .then(res => {
         const copy = res.clone();
         caches.open(VERSION).then(c => c.put(e.request, copy));
