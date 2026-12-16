@@ -435,6 +435,7 @@ function heroCard(m) {
       <span>− Spent so far</span><span class="v">${money(m.spent)}</span>
     </div>
     ${m.perDay != null && m.left > 0 ? `<span class="pill">≈ ${money(m.perDay)}/day for the next ${m.daysLeft} day${m.daysLeft > 1 ? 's' : ''}</span>` : ''}
+    <button type="button" class="btn block spent-btn" data-act="spent">💸 Spent till now</button>
   </div>`;
 }
 
@@ -934,6 +935,36 @@ function openSavingMove(id, type) {
   if (matchMedia('(pointer:fine)').matches) form.elements.amount.focus();
 }
 
+// "Spent till now": the month being viewed, then every month with logged spends.
+function openSpent() {
+  const s = S(), m = Calc.monthSummary(s, ui.month);
+  const sumBy = (list, key) => list.reduce((o, x) => (o[key(x)] = (o[key(x)] || 0) + (Number(x.amount) || 0), o), {});
+  const cats = Object.entries(sumBy(m.monthSpends, x => x.category)).sort((a, b) => b[1] - a[1])
+    .map(([k, value], i) => ({ label: icon(CATEGORIES, k) + ' ' + k, value, color: PALETTE[i % PALETTE.length] }));
+  const months = Object.entries(sumBy(s.spends.filter(x => x.date), x => x.date.slice(0, 7))).sort((a, b) => b[0].localeCompare(a[0]));
+  const line = (label, v) => `<div class="ex-row"><span>${label}</span><span>${money(v)}</span></div>`;
+  const form = $('#modalForm');
+  form.innerHTML = `<h2>Spent till now <button type="button" class="icon-btn" data-close aria-label="Close">✕</button></h2>
+    <div class="ex-group"><div class="small muted">Daily spends in ${monthName(ui.month)}</div>
+      <div class="sav-bal">${money(m.spent)}</div>
+      ${line('+ Fixed expenses (full month)', m.fixed)}${line('+ Loan EMIs', m.emi)}
+      <div class="ex-head"><span>= Total for ${monthName(ui.month)}</span><b>${money(m.spent + m.fixed + m.emi)}</b></div></div>
+    ${cats.length ? `<div class="ex-group"><div class="ex-head"><span>Daily spends by category</span></div>${barList(cats)}</div>` : ''}
+    <div class="ex-group"><div class="ex-head"><span>Daily spends, all months</span><b>${money(Calc.sum(months, x => x[1]))}</b></div>
+      ${months.length ? months.map(([k, v]) => line(monthName(k), v)).join('') : '<div class="small muted">No daily spends logged yet.</div>'}</div>
+    <button type="button" class="btn block" data-all>See all spends</button>`;
+  form.oninput = form.onchange = null;
+  form.onsubmit = e => e.preventDefault();
+  form.querySelector('[data-close]').onclick = () => $('#modal').close();
+  form.querySelector('[data-all]').onclick = () => {
+    $('#modal').close();
+    ui.tab = 'expenses'; ui.sub.expenses = 'spends';
+    render(); window.scrollTo(0, 0);
+  };
+  if (!$('#modal').open) $('#modal').showModal();
+  form.scrollTop = 0;
+}
+
 // What was taken out of savings in the month being viewed (opened from Home).
 function openWithdrawals() {
   const list = Calc.withdrawals(S(), ui.month);
@@ -1113,6 +1144,7 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'withdrawals': openWithdrawals(); break;
+    case 'spent': openSpent(); break;
     case 'saving': openSaving(el.dataset.id); break;
     case 'savPaid': {
       const x = s.savings.find(v => v.id === el.dataset.id);
